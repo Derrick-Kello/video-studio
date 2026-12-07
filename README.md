@@ -22,6 +22,16 @@ A desktop app (Rust + Tauri 2) for making animated YouTube videos with your own 
 - **Appearance.** System, Light or Dark from the switch at the bottom of the sidebar. The native sidebar material follows the choice too.
 - **Setup.** Shows the agents, tools and Ollama models it found, and installs or updates the video skills.
 
+## Download
+
+Installers for macOS (Apple Silicon and Intel), Windows and Linux are on the [Releases](../../releases) page. They are built by `.github/workflows/release.yml` whenever a version tag is pushed:
+
+```sh
+git tag v0.1.1 && git push origin v0.1.1   # bump "version" in src-tauri/tauri.conf.json first
+```
+
+The builds are not code-signed yet: on macOS right-click the app and choose Open the first time, and on Windows confirm the SmartScreen prompt.
+
 ## Run it
 
 Needs Rust, Node 18+, git and FFmpeg (`brew install ffmpeg`).

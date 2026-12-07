@@ -70,11 +70,20 @@ pub fn earshot_dir() -> PathBuf {
     root().join(".tools").join("earshot")
 }
 
+/// A Python venv's executables folder: `bin` on macOS and Linux, `Scripts` on Windows.
+pub fn venv_bin(venv: &Path) -> PathBuf {
+    venv.join(if cfg!(windows) { "Scripts" } else { "bin" })
+}
+
 /// PATH for agent runs: the studio's own tools first, then the user's.
 pub fn agent_path() -> String {
-    let user = std::env::var("PATH").unwrap_or_default();
-    let bin = earshot_dir().join("bin");
-    if bin.is_dir() { format!("{}:{user}", bin.display()) } else { user }
+    let user = std::env::var_os("PATH").unwrap_or_default();
+    let bin = venv_bin(&earshot_dir());
+    if !bin.is_dir() {
+        return user.to_string_lossy().into_owned();
+    }
+    let dirs = std::iter::once(bin).chain(std::env::split_paths(&user));
+    std::env::join_paths(dirs).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| user.to_string_lossy().into_owned())
 }
 
 /// A skill entry "parent/*" means every folder in parent that holds a SKILL.md.
@@ -230,19 +239,22 @@ pub async fn install_skills(app: &AppHandle) -> Result<Vec<String>, String> {
 /// earshot's skills call the `earshot` command, so install it into a private venv (CPU only, no model download).
 /// Best effort: the skills still install if Python is missing, and the log says why.
 async fn install_earshot(app: &AppHandle, repo_dir: &Path) {
-    let Some(python) = proc::which("python3") else {
+    let Some(python) = proc::which("python3").or_else(|| proc::which("python")) else {
         proc::log(app, "earshot: python3 not found, so its command is not installed; install Python 3.10+ and press Install again");
         return;
     };
     let venv = earshot_dir();
     let venv_s = venv.to_string_lossy().into_owned();
-    if !venv.join("bin").join("pip").is_file() {
+    if proc::which_in(&venv_bin(&venv), "pip").is_none() {
         if let Err(e) = proc::run(app, &python, &["-m".into(), "venv".into(), venv_s.clone()], &root(), &[]).await {
             proc::log(app, format!("earshot: could not make its Python environment: {e}"));
             return;
         }
     }
-    let pip = venv.join("bin").join("pip").to_string_lossy().into_owned();
+    let Some(pip) = proc::which_in(&venv_bin(&venv), "pip") else {
+        proc::log(app, "earshot: its Python environment has no pip");
+        return;
+    };
     let args = ["install", "-q", "--upgrade", &repo_dir.to_string_lossy()].map(String::from).to_vec();
     match proc::run(app, &pip, &args, &root(), &[]).await {
         Ok(()) => proc::log(app, "earshot: command installed for agents"),

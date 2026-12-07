@@ -58,14 +58,17 @@ async fn spawn(app: &AppHandle, program: &str, args: &[String], cwd: &Path, envs
     }
 }
 
+const EXTS: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
+
 /// Finds an executable on PATH, like `which`.
 pub fn which(name: &str) -> Option<String> {
     let path = std::env::var_os("PATH")?;
-    let exts: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
-    std::env::split_paths(&path)
-        .flat_map(|dir| exts.iter().map(move |ext| dir.join(format!("{name}{ext}"))))
-        .find(|p| p.is_file())
-        .map(|p| p.to_string_lossy().into_owned())
+    std::env::split_paths(&path).find_map(|dir| which_in(&dir, name))
+}
+
+/// Finds an executable in one folder, adding Windows' extensions there.
+pub fn which_in(dir: &Path, name: &str) -> Option<String> {
+    EXTS.iter().map(|ext| dir.join(format!("{name}{ext}"))).find(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned())
 }
 
 /// GUI apps on macOS and Linux start without the user's shell PATH, so CLIs like `claude` are invisible.

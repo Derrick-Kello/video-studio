@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Video Studio</title>
+  <script>
+    // The sidebar shows the native macOS material; anywhere else it gets a painted fallback.
+    if (window.__TAURI__ && /Mac/i.test(navigator.platform)) document.documentElement.classList.add("vibrancy");
+    // Appearance: "system" follows macOS; "light" or "dark" overrides it. Runs before paint, so no flash.
+    (function () {
+      const media = matchMedia("(prefers-color-scheme: dark)");
+      window.applyAppearance = function (choice) {
+        choice = choice || localStorage.getItem("appearance") || "system";
+        localStorage.setItem("appearance", choice);
+        const dark = choice === "dark" || (choice === "system" && media.matches);
+        document.documentElement.classList.toggle("dark", dark);
+        window.__TAURI__?.window?.getCurrentWindow().setTheme(choice === "system" ? null : choice).catch(() => {});
+        return choice;
+      };
+      media.addEventListener("change", () => applyAppearance());
+      applyAppearance();
+    })();
+  </script>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-create" viewBox="0 0 24 24"><path d="M12 3.5 13.9 9 19.5 11 13.9 13 12 18.5 10.1 13 4.5 11 10.1 9Z"/><path d="M19 3v3M17.5 4.5h3"/></symbol>
+    <symbol id="i-library" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9.5 4.5 2.5-4.5 2.5Z"/></symbol>
+    <symbol id="i-series" viewBox="0 0 24 24"><rect x="3" y="8" width="13" height="11" rx="2.5"/><path d="M7 5h10.5A2.5 2.5 0 0 1 20 7.5V15"/><path d="m8.5 11.2 3.5 2.3-3.5 2.3Z"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M8 7.5 20 17M8 16.5 20 7"/></symbol>
+    <symbol id="i-publish" viewBox="0 0 24 24"><path d="M12 15.5V4M7.5 8.5 12 4l4.5 4.5"/><path d="M4.5 14v3.5a2.5 2.5 0 0 0 2.5 2.5h10a2.5 2.5 0 0 0 2.5-2.5V14"/></symbol>
+    <symbol id="i-setup" viewBox="0 0 24 24"><path d="M4 7.5h9M17 7.5h3M4 16.5h3M11 16.5h9"/><circle cx="15" cy="7.5" r="2"/><circle cx="9" cy="16.5" r="2"/></symbol>
+    <symbol id="i-screen" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2.5"/><path d="m10.5 8.2 4 2.3-4 2.3Z"/><path d="M8.5 20.5h7"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6.5 3h7L18 7.5v11A2.5 2.5 0 0 1 15.5 21h-9A2.5 2.5 0 0 1 4 18.5v-13A2.5 2.5 0 0 1 6.5 3Z"/><path d="M13 3v5h5"/></symbol>
+    <symbol id="i-audio" viewBox="0 0 24 24"><path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  </svg>
+
+  <nav class="sidebar" aria-label="Sections">
+    <div class="titlebar-space" data-tauri-drag-region></div>
+    <span class="tab-pill no-motion" id="tab-pill" aria-hidden="true"></span>
+    <p class="side-heading">Studio</p>
+    <button class="tab is-active" data-view="create"><svg class="icon"><use href="#i-create"/></svg>Create<span class="tab-badge" id="jobs-badge" hidden></span></button>
+    <button class="tab" data-view="series"><svg class="icon"><use href="#i-series"/></svg>Series</button>
+    <button class="tab" data-view="library"><svg class="icon"><use href="#i-library"/></svg>Library</button>
+    <button class="tab" data-view="edit"><svg class="icon"><use href="#i-edit"/></svg>Edit</button>
+    <button class="tab" data-view="publish"><svg class="icon"><use href="#i-publish"/></svg>Publish</button>
+    <p class="side-heading">Machine</p>
+    <button class="tab" data-view="setup"><svg class="icon"><use href="#i-setup"/></svg>Setup</button>
+    <div class="side-foot">
+      <div class="segmented appearance" role="radiogroup" aria-label="Appearance">
+        <label><input type="radio" name="appearance" value="system" />System</label>
+        <label><input type="radio" name="appearance" value="light" />Light</label>
+        <label><input type="radio" name="appearance" value="dark" />Dark</label>
+      </div>
+      <p class="agent-chip" id="agent-chip"><span class="dot"></span><span>Looking for agents</span></p>
+      <p class="workspace" id="workspace"></p>
+    </div>
+  </nav>
+
+  <div class="content">
+    <header class="toolbar" data-tauri-drag-region>
+      <div class="island" id="island" role="status" aria-live="polite">
+        <span class="island-glyph" aria-hidden="true">
+          <span class="spinner"></span>
+          <svg class="icon ok"><use href="#i-check"/></svg>
+          <svg class="icon bad"><use href="#i-alert"/></svg>
+          <span class="idle-dot"></span>
+        </span>
+        <span class="island-text">
+          <span class="island-title" id="island-title-text">Ready</span>
+          <span class="island-state" id="busy">Pick a model and describe a video</span>
+        </span>
+        <span class="island-time" id="island-time"></span>
+      </div>
+    </header>
+
+    <main>
+      <!-- Create -->
+      <section class="view is-active" id="view-create" aria-labelledby="h-create">
+        <header class="page-head">
+          <h1 id="h-create">New Video</h1>
+          <p>Describe it. Your model writes the animation and renders an MP4.</p>
+        </header>
+        <div class="grid">
+          <form class="span-5 form" id="create-form">
+            <div class="unfinished" id="unfinished" hidden>
+              <h2>Unfinished</h2>
+              <ul class="group jobs-list" id="jobs-list"></ul>
+              <p class="hint pad">Pick any agent, model or Claude account below, then press Continue. The new model gets the original brief, the files made so far and the last steps, and finishes the job.</p>
+            </div>
+            <div class="group">
+              <label class="row">Run with
+                <select id="provider" required></select>
+              </label>
+              <label class="row">Series
+                <select id="series-pick"></select>
+              </label>
+              <label class="row" id="account-row" hidden>Account
+                <select id="account"></select>
+              </label>
+              <label class="row" id="cli-model-row">Model
+                <select id="cli-model-list" hidden></select>
+                <input id="cli-model" placeholder="Agent default" />
+              </label>
+            </div>
+            <p class="hint pad" id="series-note" hidden></p>
+            <p class="hint pad" id="cli-model-hint">Agent default uses whatever that tool is set to. Claude Code runs on the account you pick.</p>
+
+            <fieldset class="platforms">
+              <legend>Platforms</legend>
+              <div class="platform-list" id="platforms"></div>
+              <p class="hint" id="plan-note"></p>
+            </fieldset>
+
+            <div class="group" id="thumb-group">
+              <label class="row">Thumbnail by
+                <select id="thumb-by"></select>
+              </label>
+              <label class="row" id="thumb-account-row" hidden>Account
+                <select id="thumb-account"></select>
+              </label>
+              <label class="row" id="thumb-model-row" hidden>Model
+                <select id="thumb-model-list" hidden></select>
+                <input id="thumb-model" placeholder="Agent default" />
+              </label>
+            </div>
+
+            <label class="stacked">Idea
+              <textarea id="idea" rows="6" required placeholder="A 60 second explainer on how black holes form, in an 80s cel anime style, with a calm voiceover and captions"></textarea>
+            </label>
+            <div class="resources" id="resources">
+              <div class="resources-head">
+                <span>Resources</span>
+                <span class="actions"><button type="button" class="plain small" id="res-clear" hidden>Clear</button><button type="button" class="small" id="res-add">Add Files</button></span>
+              </div>
+              <ul class="group res-list" id="res-list" hidden></ul>
+              <p class="hint pad res-drop" id="res-hint">Add or drop product shots, logos, footage, music or style examples. Mark each one to use in the video or as a reference the agent studies.</p>
+            </div>
+            <p class="hint" id="provider-note"></p>
+            <div class="actions">
+              <button class="primary large" type="submit" data-busy>Generate Video</button>
+            </div>
+
+          </form>
+
+          <div class="span-7 stack">
+            <div class="screen" id="create-screen">
+              <video id="create-preview" controls hidden></video>
+              <div class="making" id="making" role="status" aria-live="polite" hidden>
+                <div class="making-reel" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+                <p class="making-stage" id="making-stage">Planning the video</p>
+                <p class="making-detail" id="making-detail">Reading your idea</p>
+                <ol class="making-steps" id="making-steps" aria-hidden="true"><li>Plan</li><li>Skills</li><li>Scenes</li><li>Render</li><li>Finish</li></ol>
+              </div>
+              <div class="screen-empty" id="create-empty">
+                <svg class="icon icon-lg"><use href="#i-screen"/></svg>
+                <p><b>Your render plays here</b>Pick a model, describe the video and press Generate. Finished files also land in the Library.</p>
+              </div>
+            </div>
+            <div class="scene-bar">
+              <p class="hint">Scene file <code>src/Generated.tsx</code></p>
+              <div class="actions">
+                <button type="button" class="plain" id="studio-btn" data-busy>Open Remotion Studio</button>
+                <button type="button" id="render-btn" data-busy>Render Scene</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Series -->
+      <section class="view" id="view-series" aria-labelledby="h-series">
+        <header class="page-head">
+          <h1 id="h-series">Series</h1>
+          <p>Episode-by-episode videos that stay consistent. Every episode gets the bible, every earlier episode's notes and the series protocol.</p>
+        </header>
+        <div class="grid">
+          <div class="span-7 form">
+            <h2>Your Series</h2>
+            <ul class="group status series-list" id="series-list"></ul>
+            <div class="form" id="series-detail" hidden>
+              <h2 id="series-detail-title"></h2>
+              <ol class="group episode-list" id="episode-list"></ol>
+              <div class="actions">
+                <button class="primary" type="button" id="series-next">Make Next Episode</button>
+                <button type="button" id="series-bible">Edit Bible in Finder</button>
+              </div>
+            </div>
+          </div>
+          <form class="span-5 form" id="series-form">
+            <h2>New Series</h2>
+            <div class="group">
+              <label class="row">Title <input name="title" required placeholder="Tiny Robots, Big Questions" /></label>
+              <label class="row">Audience <input name="audience" placeholder="Curious 10 to 14 year olds" /></label>
+              <label class="row">Tone <input name="tone" placeholder="Warm, funny, never condescending" /></label>
+            </div>
+            <label class="stacked">Premise <textarea name="premise" rows="2" placeholder="Two small robots answer one big science question per episode."></textarea></label>
+            <label class="stacked">Characters <textarea name="characters" rows="3" placeholder="Bolt: round, orange, curious, asks the question.&#10;Nib: tall, teal, dry humour, explains it."></textarea></label>
+            <label class="stacked">Look <textarea name="look" rows="2" placeholder="Flat 2D cartoon, cream workshop background, orange and teal accents, chunky rounded type."></textarea></label>
+            <label class="stacked">Episode pattern <textarea name="pattern" rows="6">1. Cold open (0:00-0:10): Bolt asks this episode's question.
+2. Title sting (3 seconds, identical every episode).
+3. Explore: Nib explains in three beats, each with a visual demo.
+4. Twist: something goes wrong and teaches the last point.
+5. Recap in one sentence.
+6. Tease (last 10 seconds): hint at next episode's question.</textarea></label>
+            <label class="stacked">Series rules <textarea name="rules" rows="2" placeholder="Never show real people. Every episode under 6 minutes. Bolt always asks, Nib always answers."></textarea></label>
+            <div class="actions"><button class="primary" data-busy>Create Series</button></div>
+          </form>
+        </div>
+      </section>
+
+      <!-- Library -->
+      <section class="view" id="view-library" aria-labelledby="h-library">
+        <header class="page-head with-actions">
+          <div>
+            <h1 id="h-library">Library</h1>
+            <p>Renders and imported footage. Click to preview, tick to join.</p>
+          </div>
+          <div class="actions"><button class="plain" id="refresh-btn">Refresh</button><button id="import-btn">Import Video</button></div>
+        </header>
+        <div class="grid">
+          <div class="span-7">
+            <ul class="frames" id="media"></ul>
+          </div>
+          <div class="span-5 stack">
+            <div class="screen">
+              <video id="lib-preview" controls hidden></video>
+              <img id="lib-image" alt="Selected thumbnail" hidden />
+              <div class="screen-empty" id="lib-empty">
+                <svg class="icon icon-lg"><use href="#i-screen"/></svg>
+                <p>Select a video to preview and edit it.</p>
+              </div>
+            </div>
+            <div class="group tools">
+              <form data-edit="trim"><b>Trim</b><input name="start" placeholder="Start 0:05" aria-label="Start time" required /><input name="end" placeholder="End 0:42" aria-label="End time" required /><button data-busy>Trim</button></form>
+              <form data-edit="reframe"><b>Reframe</b>
+                <select name="aspect" aria-label="Aspect ratio"><option value="9:16">9:16 Short</option><option value="16:9">16:9</option><option value="1:1">1:1</option><option value="4:5">4:5</option></select>
+                <button data-busy>Crop</button></form>
+              <form data-edit="soundtrack"><b>Soundtrack</b><span class="hint">Replace the audio</span><button data-busy>Choose Audio</button></form>
+              <form data-edit="subtitles"><b>Subtitles</b><span class="hint">Add an .srt track</span><button data-busy>Choose File</button></form>
+              <form data-edit="thumbnail"><b>Thumbnail</b><input name="at" placeholder="At 0:03" value="1" aria-label="Frame time" required /><button data-busy>Save Frame</button></form>
+              <form data-edit="concat"><b>Join</b><span class="hint">Ticked videos, oldest first</span><button data-busy>Join</button></form>
+            </div>
+            <div class="scene-bar">
+              <p class="hint">Edits save a new file. Originals stay untouched.</p>
+              <div class="actions"><button class="plain" id="reveal-btn">Show in Finder</button><button id="to-edit-btn">Add to Timeline</button></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Edit -->
+      <section class="view" id="view-edit" aria-labelledby="h-edit">
+        <header class="page-head with-actions">
+          <div>
+            <h1 id="h-edit">Edit</h1>
+            <p>Arrange it yourself. Split, reorder, trim and remove parts, then export a new file.</p>
+          </div>
+          <div class="actions">
+            <select id="ed-add" aria-label="Video to add"></select>
+            <button type="button" id="ed-add-btn">Add to Timeline</button>
+          </div>
+        </header>
+        <div class="screen editor-screen">
+          <video id="ed-video" controls hidden></video>
+          <div class="screen-empty" id="ed-empty">
+            <svg class="icon icon-lg"><use href="#i-edit"/></svg>
+            <p><b>Nothing on the timeline</b>Add a video above, or pick one in the Library and press Add to Timeline.</p>
+          </div>
+        </div>
+        <div class="editor-bar">
+          <div class="actions">
+            <button type="button" id="ed-play">Play Timeline</button>
+            <button type="button" id="ed-split" title="S">Split at Playhead</button>
+            <button type="button" id="ed-in" title="I">Set Start</button>
+            <button type="button" id="ed-out" title="O">Set End</button>
+            <button type="button" id="ed-left" title="Left arrow" aria-label="Move segment left">Move Left</button>
+            <button type="button" id="ed-right" title="Right arrow" aria-label="Move segment right">Move Right</button>
+            <button type="button" class="plain" id="ed-delete" title="Delete">Delete Segment</button>
+          </div>
+          <span class="hint" id="ed-total"></span>
+        </div>
+        <ol class="timeline" id="timeline" aria-label="Timeline segments"></ol>
+        <div class="scene-bar">
+          <p class="hint">Drag segments to reorder. Keys: S split, I start, O end, arrows move, Delete removes.</p>
+          <div class="actions">
+            <div class="segmented editor-frame" role="radiogroup" aria-label="Export frame">
+              <label><input type="radio" name="ed-frame" value="landscape" checked />16:9</label>
+              <label><input type="radio" name="ed-frame" value="vertical" />9:16</label>
+            </div>
+            <button type="button" class="plain" id="ed-clear">Clear</button>
+            <button type="button" class="primary" id="ed-export" data-busy>Export Edit</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Publish -->
+      <section class="view" id="view-publish" aria-labelledby="h-publish">
+        <header class="page-head">
+          <h1 id="h-publish">Export for YouTube</h1>
+          <p>Exports the video, its thumbnail and an upload sheet with everything YouTube Studio asks for.</p>
+        </header>
+        <div class="grid">
+          <form class="span-7 form" id="upload-form">
+            <div class="group">
+              <label class="row">Video <select id="up-file" required></select></label>
+              <label class="row">Title <input id="up-title" maxlength="100" required placeholder="Up to 100 characters" /></label>
+              <label class="row">Tags <input id="up-tags" placeholder="black holes, space explained, astronomy" /></label>
+              <label class="row">Visibility
+                <select id="up-privacy"><option value="private">Private</option><option value="unlisted">Unlisted</option><option value="public">Public</option></select>
+              </label>
+            </div>
+            <label class="stacked">Description <textarea id="up-desc" rows="8" placeholder="Hook, summary, then chapters like 0:00 Intro"></textarea></label>
+            <div class="group">
+              <label class="row check"><span>Made for kids</span><input type="checkbox" class="switch" id="up-kids" /></label>
+              <label class="row check"><span>Contains realistic AI-generated or altered content</span><input type="checkbox" class="switch" id="up-synthetic" /></label>
+            </div>
+            <p class="hint pad" id="up-source"></p>
+            <div class="actions">
+              <button class="primary large" data-action="clipforge" id="up-clipforge" data-busy hidden>Upload with ClipForge</button>
+              <button class="large" data-action="export" id="up-export" data-busy>Export for YouTube</button>
+            </div>
+            <p class="hint pad" id="up-channel" hidden></p>
+            <div class="actions" id="up-done" hidden>
+              <p class="hint" id="up-result" role="status"></p>
+              <button type="button" class="plain" id="up-reveal">Show in Finder</button>
+            </div>
+          </form>
+          <div class="span-5 form">
+            <div class="screen thumb-preview">
+              <img id="up-thumb" alt="Thumbnail for the selected video" hidden />
+              <div class="screen-empty" id="up-thumb-empty"><p>No thumbnail yet. YouTube lets you pick a frame instead.</p></div>
+            </div>
+            <h2>Or upload in YouTube Studio</h2>
+            <ol class="steps">
+              <li>Check the details on the left, export, and choose a folder.</li>
+              <li>Open YouTube Studio, then <b>Create &gt; Upload videos</b>, and drop in the exported MP4.</li>
+              <li>Paste the title, description and tags from <b>upload-sheet.txt</b>, and upload <b>thumbnail.jpg</b>.</li>
+              <li>Set the audience, the altered content answer and visibility as the sheet says, then publish.</li>
+            </ol>
+            <div class="actions"><button type="button" id="open-studio">Open YouTube Studio</button></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Setup -->
+      <section class="view" id="view-setup" aria-labelledby="h-setup">
+        <header class="page-head">
+          <h1 id="h-setup">Setup</h1>
+          <p>The AI tools already set up on this Mac. Video Studio uses their own sign-ins, so there are no API keys to add.</p>
+        </header>
+        <div class="grid">
+          <div class="span-6 form"><h2>Coding Agents</h2><ul class="group status" id="clis"></ul>
+            <p class="hint pad">Agents run inside the studio with every video skill. Install one and restart to see it here.</p></div>
+          <div class="span-6 form"><h2>Claude Accounts</h2><ul class="group status" id="accounts"></ul>
+            <p class="hint pad">Your default login plus each Codeship account. Pick one on the Create page; Claude Code then runs on that account's subscription.</p></div>
+          <div class="span-6 form"><h2>Tools</h2><ul class="group status" id="tools"></ul></div>
+          <div class="span-12 form"><h2>Local Models</h2><ul class="group status" id="ollama"></ul>
+            <p class="hint pad">Models served by Ollama on this Mac, no API key. They write one Remotion scene that the studio renders; use a coding agent for the full skill set.</p></div>
+          <div class="span-12 form"><h2>Prompt Templates</h2>
+            <p class="hint pad">The first instructions every agent gets: long-form.md for 16:9 YouTube videos, short-form.md for Shorts, TikTok and Reels, and thumbnail.md for thumbnails. Edit them in any text editor; the next video uses your version.</p>
+            <div class="actions"><button type="button" id="prompts-btn">Show Templates in Finder</button></div>
+          </div>
+          <div class="span-12 form"><h2>Video Skills</h2>
+            <p class="hint pad">Free skills from GitHub, copied into the studio's .claude/skills. Codex reads them through .agents/skills. No MCP servers.</p>
+            <ul class="chips" id="skills"></ul>
+            <div class="actions"><button id="skills-btn" data-busy>Install or Update Skills</button></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <aside class="log is-collapsed" id="log-panel" aria-label="Activity log">
+      <div class="log-bar"><span>Activity</span><button class="plain small" id="log-clear">Clear</button><button class="plain small" id="log-expand">Expand</button><button class="plain small" id="log-toggle">Show</button></div>
+      <pre id="log"></pre>
+    </aside>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

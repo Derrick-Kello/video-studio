@@ -1,0 +1,174 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-07T00:00:00Z",
+  "title": "Design System: Video Studio",
+  "extensions": {
+    "colorMeta": {
+      "system-blue": { "role": "primary", "displayName": "System Blue", "canonical": "#0071e3", "tonalRamp": ["#00213f", "#003366", "#004a94", "#0064ca", "#0071e3", "#4aa3ff", "#99c9ff", "#e0efff"] },
+      "system-blue-pressed": { "role": "primary", "displayName": "Pressed Blue", "canonical": "#0064ca" },
+      "link-blue": { "role": "primary", "displayName": "Link Blue", "canonical": "#0066cc", "dark": "#4aa3ff" },
+      "focus-ring": { "role": "primary", "displayName": "Focus Ring", "canonical": "rgb(0 113 227 / 0.45)", "dark": "rgb(64 150 255 / 0.55)" },
+      "status-green": { "role": "secondary", "displayName": "Status Green", "canonical": "#248a3d", "dark": "#30d158", "tonalRamp": ["#0b2e14", "#13461f", "#1b682e", "#248a3d", "#30d158", "#6be08a", "#a9edbb", "#e3f9e9"] },
+      "status-red": { "role": "secondary", "displayName": "Status Red", "canonical": "#d70015", "dark": "#ff6961", "tonalRamp": ["#3d0006", "#66000a", "#99000f", "#d70015", "#ff453a", "#ff6961", "#ffadaa", "#ffe5e4"] },
+      "glow-blue": { "role": "tertiary", "displayName": "Live Spectrum Blue", "canonical": "#2d7bff" },
+      "glow-violet": { "role": "tertiary", "displayName": "Live Spectrum Violet", "canonical": "#9b5cff" },
+      "glow-pink": { "role": "tertiary", "displayName": "Live Spectrum Pink", "canonical": "#ff5fa2" },
+      "glow-orange": { "role": "tertiary", "displayName": "Live Spectrum Orange", "canonical": "#ff9f43" },
+      "glow-cyan": { "role": "tertiary", "displayName": "Live Spectrum Cyan", "canonical": "#3ee0ff" },
+      "window-gray": { "role": "neutral", "displayName": "Window Gray", "canonical": "#f5f5f7", "dark": "#16161a", "tonalRamp": ["#16161a", "#232328", "#3a3a3f", "#616166", "#8a8a8f", "#d2d2d7", "#e8e8ed", "#f5f5f7"] },
+      "group-white": { "role": "neutral", "displayName": "Group White", "canonical": "#ffffff", "dark": "rgb(255 255 255 / 0.045)" },
+      "sidebar-fallback": { "role": "neutral", "displayName": "Sidebar Fallback", "canonical": "#e8e8ed", "dark": "#232328" },
+      "label": { "role": "neutral", "displayName": "Label", "canonical": "#1d1d1f", "dark": "rgb(255 255 255 / 0.92)" },
+      "label-secondary": { "role": "neutral", "displayName": "Secondary Label", "canonical": "#616166", "dark": "rgb(235 235 245 / 0.62)" },
+      "label-tertiary": { "role": "neutral", "displayName": "Tertiary Label", "canonical": "#8a8a8f", "dark": "rgb(235 235 245 / 0.42)" },
+      "control-fill": { "role": "neutral", "displayName": "Control Fill", "canonical": "rgb(116 116 128 / 0.1)", "dark": "rgb(255 255 255 / 0.08)" },
+      "control-fill-hover": { "role": "neutral", "displayName": "Control Fill Hover", "canonical": "rgb(116 116 128 / 0.16)", "dark": "rgb(255 255 255 / 0.13)" },
+      "separator": { "role": "neutral", "displayName": "Separator", "canonical": "rgb(0 0 0 / 0.08)", "dark": "rgb(255 255 255 / 0.08)" },
+      "cinema-black": { "role": "neutral", "displayName": "Cinema Black", "canonical": "#050506" },
+      "glass": { "role": "neutral", "displayName": "Glass", "canonical": "rgb(255 255 255 / 0.72)", "dark": "rgb(40 40 46 / 0.62)" }
+    },
+    "typographyMeta": {
+      "title": { "displayName": "Title", "purpose": "One macOS large title per view." },
+      "lede": { "displayName": "Lede", "purpose": "One-line description under the title, secondary label color, max 70ch." },
+      "headline": { "displayName": "Headline", "purpose": "Group headings and the island job title." },
+      "body": { "displayName": "Body", "purpose": "Rows, controls and buttons; row labels at 500." },
+      "caption": { "displayName": "Caption", "purpose": "Hints, island state line, chips, small buttons." },
+      "section-label": { "displayName": "Section Label", "purpose": "Sidebar section headings and the log bar, sentence case." },
+      "mono": { "displayName": "Mono", "purpose": "Paths, inline code, the activity log, the tabular job timer." }
+    },
+    "shadows": [
+      { "name": "group-hairline", "value": "inset 0 0 0 0.5px var(--group-line), 0 1px 2px rgb(0 0 0 / 0.04)", "purpose": "Grouped-row containers, textarea, empty states." },
+      { "name": "glass-float", "value": "inset 0 0 0 0.5px var(--glass-line), 0 10px 30px -10px rgb(0 0 0 / 0.25), 0 1px 3px rgb(0 0 0 / 0.08)", "purpose": "Status island (dark: 0 14px 40px -12px rgb(0 0 0 / 0.7), 0 1px 2px rgb(0 0 0 / 0.4))." },
+      { "name": "screen-drop", "value": "0 20px 50px -24px rgb(0 0 0 / 0.55)", "purpose": "Cinema screen." },
+      { "name": "thumb", "value": "inset 0 0 0 0.5px rgb(255 255 255 / 0.08), 0 4px 14px -8px rgb(0 0 0 / 0.5)", "purpose": "Library thumbnails; hover 0 12px 24px -12px rgb(0 0 0 / 0.55)." },
+      { "name": "primary-bevel", "value": "0 1px 2px rgb(0 0 0 / 0.15), inset 0 0.5px 0 rgb(255 255 255 / 0.25)", "purpose": "Blue primary capsule." },
+      { "name": "focus", "value": "0 0 0 3.5px var(--accent-ring)", "purpose": "Every focused control (3px on tabs and segments)." },
+      { "name": "live-spectrum", "value": "conic-gradient(from var(--spin), #2d7bff, #9b5cff, #ff5fa2, #ff9f43, #3ee0ff, #2d7bff)", "purpose": "Ring and blurred bloom on the island, halo behind the screen, only during generate and render jobs." }
+    ],
+    "motion": [
+      { "name": "spring", "value": "cubic-bezier(0.32, 0.72, 0, 1)", "purpose": "Island resize (420ms) and switch knob (220ms)." },
+      { "name": "enter", "value": "260ms cubic-bezier(0.2, 0.8, 0.2, 1)", "purpose": "View change: fade up 6px." },
+      { "name": "control", "value": "160ms ease-out", "purpose": "Button and field background, focus ring." },
+      { "name": "press", "value": "120ms ease-out, scale(0.97)", "purpose": "Button press." },
+      { "name": "glow-spin", "value": "3.2s linear infinite (island), 4s (screen)", "purpose": "Rotation of the live spectrum via @property --spin." },
+      { "name": "ambient-wash", "value": "900ms ease-out", "purpose": "Pane background wash fading in while a job glows." },
+      { "name": "reduced-motion", "value": "animation: none; transition: none", "purpose": "All motion removed under prefers-reduced-motion." }
+    ],
+    "breakpoints": [
+      { "name": "stack", "value": "1180px", "purpose": "5/6/7-column spans collapse to full width below this window width." }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary-large",
+      "description": "Blue capsule for the one primary action of a group.",
+      "html": "<button class=\"ds-btn-primary\">Generate Video</button>",
+      "css": ".ds-btn-primary { height: 38px; padding: 0 22px; border: 0; border-radius: 999px; background: #0071e3; color: #fff; font: 600 14px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; box-shadow: 0 1px 2px rgb(0 0 0 / 0.15), inset 0 0.5px 0 rgb(255 255 255 / 0.25); transition: background-color 160ms ease-out, transform 120ms ease-out; cursor: default; } .ds-btn-primary:hover { background: #0064ca; } .ds-btn-primary:active { transform: scale(0.97); } .ds-btn-primary:focus-visible { outline: none; box-shadow: 0 0 0 3.5px rgb(0 113 227 / 0.45); }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Gray capsule for every non-primary action.",
+      "html": "<button class=\"ds-btn-secondary\">Save</button>",
+      "css": ".ds-btn-secondary { height: 30px; padding: 0 16px; border: 0; border-radius: 999px; background: rgb(116 116 128 / 0.1); color: #1d1d1f; font: 500 13px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; transition: background-color 160ms ease-out, transform 120ms ease-out; cursor: default; } .ds-btn-secondary:hover { background: rgb(116 116 128 / 0.16); } .ds-btn-secondary:active { transform: scale(0.97); } .ds-btn-secondary:focus-visible { outline: none; box-shadow: 0 0 0 3.5px rgb(0 113 227 / 0.45); }"
+    },
+    {
+      "name": "Grouped Rows",
+      "kind": "card",
+      "refersTo": "group",
+      "description": "System Settings-style rows in one rounded container, label left, field right.",
+      "html": "<div class=\"ds-group\"><label class=\"ds-row\">Model<input class=\"ds-input\" placeholder=\"Default\"></label><label class=\"ds-row\">Skill<input class=\"ds-input\" placeholder=\"remotion\"></label></div>",
+      "css": ".ds-group { background: #fff; border-radius: 12px; box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 0.08), 0 1px 2px rgb(0 0 0 / 0.04); overflow: hidden; width: 360px; font: 500 13px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; color: #1d1d1f; } .ds-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; padding: 6px 8px 6px 14px; box-shadow: inset 0 -0.5px 0 rgb(0 0 0 / 0.08); } .ds-row:last-child { box-shadow: none; } .ds-input { width: 62%; height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: rgb(116 116 128 / 0.1); font: 400 13px -apple-system, system-ui, sans-serif; color: inherit; transition: box-shadow 160ms ease-out, background-color 160ms ease-out; } .ds-input:hover:not(:focus) { background: rgb(116 116 128 / 0.16); } .ds-input:focus-visible { outline: none; box-shadow: 0 0 0 3.5px rgb(0 113 227 / 0.45); }"
+    },
+    {
+      "name": "Segmented Control",
+      "kind": "custom",
+      "refersTo": "segmented",
+      "description": "Two-option format picker with a raised selected segment.",
+      "html": "<div class=\"ds-seg\" role=\"radiogroup\"><label><input type=\"radio\" name=\"f\" checked>16:9</label><label><input type=\"radio\" name=\"f\">9:16</label></div>",
+      "css": ".ds-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 2px; width: 280px; border-radius: 10px; background: rgb(116 116 128 / 0.1); font: 500 13px -apple-system, system-ui, sans-serif; color: #1d1d1f; } .ds-seg label { display: flex; align-items: center; justify-content: center; height: 32px; border-radius: 8px; transition: background-color 180ms ease-out, box-shadow 180ms ease-out; } .ds-seg input { position: absolute; opacity: 0; pointer-events: none; } .ds-seg label:has(:checked) { background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 0.14), inset 0 0 0 0.5px rgb(0 0 0 / 0.08); } .ds-seg label:has(:focus-visible) { box-shadow: 0 0 0 3px rgb(0 113 227 / 0.45); }"
+    },
+    {
+      "name": "Switch",
+      "kind": "input",
+      "refersTo": "switch",
+      "description": "macOS switch; on is status green.",
+      "html": "<input type=\"checkbox\" class=\"ds-switch\" checked aria-label=\"Made for kids\">",
+      "css": ".ds-switch { -webkit-appearance: none; appearance: none; position: relative; width: 38px; height: 22px; margin: 0; border-radius: 999px; background: rgb(116 116 128 / 0.16); transition: background-color 200ms ease-out; } .ds-switch::after { content: \"\"; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 0.3); transition: transform 220ms cubic-bezier(0.32, 0.72, 0, 1); } .ds-switch:checked { background: #248a3d; } .ds-switch:checked::after { transform: translateX(16px); } .ds-switch:focus-visible { outline: none; box-shadow: 0 0 0 3.5px rgb(0 113 227 / 0.45); }"
+    },
+    {
+      "name": "Sidebar Navigation",
+      "kind": "nav",
+      "refersTo": "sidebar-tab",
+      "description": "Native-style sidebar rows with blue line icons and a fill for the active row.",
+      "html": "<nav class=\"ds-side\"><p class=\"ds-side-h\">Studio</p><button class=\"ds-tab is-active\"><svg viewBox=\"0 0 24 24\"><path d=\"M12 5v14M5 12h14\"/></svg>Create</button><button class=\"ds-tab\"><svg viewBox=\"0 0 24 24\"><rect x=\"3.5\" y=\"5\" width=\"17\" height=\"14\" rx=\"2.5\"/></svg>Library</button></nav>",
+      "css": ".ds-side { display: flex; flex-direction: column; gap: 1px; width: 208px; padding: 8px 10px; background: #e8e8ed; font-family: -apple-system, system-ui, sans-serif; } .ds-side-h { margin: 2px 10px 4px; font-size: 11px; font-weight: 600; color: #616166; } .ds-tab { display: flex; align-items: center; gap: 9px; height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: #1d1d1f; font: 500 13px/1 inherit; text-align: left; cursor: default; } .ds-tab svg { width: 17px; height: 17px; fill: none; stroke: #0066cc; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; } .ds-tab:hover { background: rgb(116 116 128 / 0.1); } .ds-tab.is-active { background: rgb(116 116 128 / 0.16); } .ds-tab:focus-visible { outline: none; box-shadow: 0 0 0 3px rgb(0 113 227 / 0.45); }"
+    },
+    {
+      "name": "Chip",
+      "kind": "chip",
+      "refersTo": "chip",
+      "description": "Read-only capsule tag for installed skills.",
+      "html": "<span class=\"ds-chip\">remotion-best-practices</span>",
+      "css": ".ds-chip { display: inline-block; padding: 4px 11px; border-radius: 999px; background: rgb(116 116 128 / 0.1); color: #1d1d1f; font: 500 12px -apple-system, system-ui, sans-serif; }"
+    },
+    {
+      "name": "Status Island",
+      "kind": "custom",
+      "refersTo": "status-island-live",
+      "description": "Floating glass capsule in the toolbar; the spectrum ring rotates only while a generate or render job runs.",
+      "html": "<div class=\"ds-island\" role=\"status\"><span class=\"ds-spin\"></span><span class=\"ds-island-text\"><b>Generating</b><span>Claude Code is writing scenes</span></span><span class=\"ds-island-time\">01:42</span></div>",
+      "css": "@property --ds-spin { syntax: \"<angle>\"; inherits: true; initial-value: 0deg; } @keyframes ds-spin { to { --ds-spin: 360deg; } } @keyframes ds-rot { to { transform: rotate(1turn); } } .ds-island { position: relative; isolation: isolate; display: flex; align-items: center; gap: 10px; width: 380px; height: 42px; padding: 0 14px 0 10px; margin: 24px; border-radius: 999px; background: rgb(255 255 255 / 0.72); -webkit-backdrop-filter: blur(28px) saturate(1.6); backdrop-filter: blur(28px) saturate(1.6); box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.9), 0 10px 30px -10px rgb(0 0 0 / 0.25), 0 1px 3px rgb(0 0 0 / 0.08); font: 13px/1.15 -apple-system, system-ui, sans-serif; color: #1d1d1f; } .ds-island::before, .ds-island::after { content: \"\"; position: absolute; border-radius: inherit; background: conic-gradient(from var(--ds-spin), #2d7bff, #9b5cff, #ff5fa2, #ff9f43, #3ee0ff, #2d7bff); animation: ds-spin 3.2s linear infinite; } .ds-island::before { inset: -1.5px; z-index: -1; padding: 1.5px; -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; } .ds-island::after { inset: -10px; z-index: -2; filter: blur(18px); opacity: 0.35; } .ds-spin { width: 16px; height: 16px; flex: none; border-radius: 50%; background: conic-gradient(from 0deg, transparent 20%, currentColor); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px)); mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px)); animation: ds-rot 0.9s linear infinite; } .ds-island-text { display: flex; flex-direction: column; min-width: 0; } .ds-island-text b { font-weight: 600; } .ds-island-text span { font-size: 12px; color: #616166; } .ds-island-time { margin-left: auto; font: 500 12px ui-monospace, SF Mono, Menlo, monospace; color: #616166; font-variant-numeric: tabular-nums; } @media (prefers-reduced-motion: reduce) { .ds-island::before, .ds-island::after, .ds-spin { animation: none; } }"
+    },
+    {
+      "name": "Cinema Screen",
+      "kind": "custom",
+      "refersTo": "cinema-screen",
+      "description": "Black rounded 16:9 preview surface, the hero of the Create view.",
+      "html": "<div class=\"ds-screen\"><p><b>No video yet</b>Your render plays here.</p></div>",
+      "css": ".ds-screen { display: grid; place-items: center; width: 420px; aspect-ratio: 16 / 9; border-radius: 16px; background: radial-gradient(120% 90% at 50% 0%, #17171c, #050506); box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.1), 0 20px 50px -24px rgb(0 0 0 / 0.55); color: rgb(235 235 245 / 0.6); font: 13px -apple-system, system-ui, sans-serif; text-align: center; } .ds-screen p { margin: 0; } .ds-screen b { display: block; margin-bottom: 4px; color: #fff; font-size: 15px; font-weight: 600; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Quiet Studio, One Live Light",
+    "overview": "Video Studio looks like an app Apple might ship on macOS in the Liquid Glass era. The structure is deliberately familiar: a translucent native sidebar with traffic lights, System Settings-style grouped rows, capsule buttons, a segmented control, switches, and SF Pro at macOS sizes. Nothing in the resting UI is themed. Color stays almost absent so the black cinema screen and the user's own renders carry the room.\n\nThe one futuristic moment is the job. A floating glass status island sits centered in the toolbar, and while an AI agent generates or renders, it widens and a slow conic glow in blue, violet, pink, orange and cyan circles it. The same glow halos the cinema screen and a faint ambient wash rises behind the content pane. When the job ends, the light goes out. The glow means \"your AI is working right now\" and nothing else.\n\nDensity follows macOS: 13px body, 30px controls, 44px rows, generous 28px gutters. Light and dark appearance are both first-class and follow the system setting. The user rejected an earlier themed direction (Marquee) and two earlier icon looks, and pinned the style as \"apple futuristic\". Web-dashboard chrome and costume themes are out.",
+    "keyCharacteristics": [
+      "Native macOS structure: vibrancy sidebar, grouped rows, capsules, segmented control, switches.",
+      "System type only (SF Pro via `-apple-system`, SF Mono for paths, logs and timers).",
+      "System blue reserved for primary actions, focus, selection and sidebar icon tint.",
+      "Green and red only for status.",
+      "One glass surface (the status island) and one light (the conic glow), both tied to live jobs.",
+      "A black, rounded cinema screen as the hero of every preview.",
+      "Light and dark appearance, plus increased-contrast and reduced-motion fallbacks."
+    ],
+    "rules": [
+      { "name": "The Blue Means Do Rule", "body": "System blue appears on the primary action of a view, focus rings, the current-item selection ring, sidebar icons and links. Secondary actions are gray capsules. A view never has more than one blue filled button in a group.", "section": "colors" },
+      { "name": "The Status Only Rule", "body": "Green and red mean ready/done and failed. They are never decoration, never a brand accent.", "section": "colors" },
+      { "name": "The Live Light Rule", "body": "The spectrum glow appears only while a generate or render job is running, on the island, the cinema screen halo and the ambient pane wash. It never appears at rest, on hover, or on any other component.", "section": "colors" },
+      { "name": "The Platform Voice Rule", "body": "No webfonts and no display face. If a size is not on this ramp, it does not exist in macOS either.", "section": "typography" },
+      { "name": "The Tabular Time Rule", "body": "Anything that counts (job timer, durations, file sizes) uses tabular numerals so digits do not jitter.", "section": "typography" },
+      { "name": "The One Glass Rule", "body": "The status island is the only frosted glass surface in the content area (`blur(28px) saturate(1.6)`). The sidebar gets real native vibrancy from the window; the toolbar uses a 10px blur fade, not a glass panel. Do not frost cards, groups or dialogs.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do use system type and the 13px body, 28px title ramp for every new view.",
+      "Do build settings and options as grouped rows inside a 12px rounded group.",
+      "Do keep exactly one blue capsule as the primary action of a group; everything else is a gray or plain capsule.",
+      "Do tie the spectrum glow to the running state of a generate or render job and remove it when the job ends.",
+      "Do define every new color for both light and dark appearance, and let `prefers-contrast: more` swap glass for solid and strengthen hairlines.",
+      "Do list models only from tools detected and signed in on this machine (agent CLIs, local Ollama), shown as status rows with green dots.",
+      "Do respect reduced motion by removing all animation and transition."
+    ],
+    "donts": [
+      "Don't add an API-key field or any key-entry UI. The user decided models come only from tools already signed in on the machine.",
+      "Don't use blue for decoration, headings, badges or secondary buttons.",
+      "Don't use green or red for anything that is not a status.",
+      "Don't show the spectrum glow at rest, on hover, on buttons, or on any job other than generate and render.",
+      "Don't frost additional surfaces with glass; the island is the only one.",
+      "Don't add webfonts, a display face, or uppercase tracked labels.",
+      "Don't use web-dashboard chrome (top nav bars, stat cards, colored side accents) or themed costumes like the rejected Marquee look."
+    ]
+  }
+}

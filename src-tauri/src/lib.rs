@@ -1,0 +1,660 @@
+mod agent_log;
+mod clipforge;
+mod export;
+mod ffmpeg;
+mod proc;
+mod jobs;
+mod providers;
+mod resources;
+mod series;
+mod timeline;
+mod workspace;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::AppHandle;
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> impl std::future::Future<Output = Result<T, String>> {
+    async move { tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())? }
+}
+
+fn tool(name: &str) -> Result<String, String> {
+    proc::which(name).ok_or_else(|| format!("{name} was not found on PATH; install it and restart Video Studio"))
+}
+
+/// Ensures node_modules exists before Remotion runs.
+async fn ensure_npm(app: &AppHandle) -> Result<(), String> {
+    let root = workspace::root();
+    if root.join("node_modules").join("remotion").exists() {
+        return Ok(());
+    }
+    proc::run(app, &tool("npm")?, &["install".into(), "--no-fund".into(), "--no-audit".into()], &root, &[]).await
+}
+
+async fn remotion_render(app: &AppHandle, out_rel: &str, vertical: bool) -> Result<(), String> {
+    ensure_npm(app).await?;
+    let mut args: Vec<String> = vec!["remotion".into(), "render".into(), "Generated".into(), out_rel.into()];
+    if vertical {
+        args.extend(["--width=1080".into(), "--height=1920".into()]);
+    }
+    proc::run(app, &tool("npx")?, &args, &workspace::root(), &[]).await
+}
+
+#[tauri::command]
+async fn info() -> Result<Value, String> {
+    let ollama = blocking(|| Ok(providers::ollama_models())).await?;
+    let tools: Vec<Value> = ["ffmpeg", "ffprobe", "node", "npx", "git"].map(|t| json!({ "name": t, "path": proc::which(t) })).into();
+    Ok(json!({
+        "workspace": workspace::root(),
+        "clis": providers::detect_clis(),
+        "claudeAccounts": providers::claude_accounts(),
+        "clipforgeChannel": clipforge::channel(),
+        "platforms": export::PLATFORMS.iter().map(|(id, name, vertical, max)| json!({ "id": id, "name": name, "vertical": vertical, "maxSecs": max })).collect::<Vec<_>>(),
+        "promptsDir": workspace::prompts_dir(),
+        "tools": tools,
+        "ollama": ollama,
+        "skills": workspace::installed_skills(),
+        "skillSources": workspace::SKILL_SOURCES.iter().map(|(repo, _)| repo).collect::<Vec<_>>(),
+    }))
+}
+
+#[tauri::command]
+async fn agent_models(id: String) -> Result<Vec<String>, String> {
+    blocking(move || Ok(providers::agent_models(&id))).await
+}
+
+#[tauri::command]
+async fn install_skills(app: AppHandle) -> Result<Vec<String>, String> {
+    workspace::install_skills(&app).await
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Provider {
+    Cli { id: String, model: Option<String>, account: Option<String> },
+    Ollama { model: String },
+}
+
+use jobs::{Job, Thumbnail};
+
+#[derive(Deserialize)]
+struct GenerateRequest {
+    provider: Provider,
+    idea: String,
+    /// Platform ids from export::PLATFORMS.
+    platforms: Vec<String>,
+    #[serde(default)]
+    thumbnail: Thumbnail,
+    /// Series slug when this is the next episode of a series.
+    #[serde(default)]
+    series: Option<String>,
+    /// Files to use in the video or study as references.
+    #[serde(default)]
+    resources: Vec<resources::Resource>,
+}
+
+#[derive(Serialize)]
+struct Generated {
+    path: String,
+}
+
+#[derive(Serialize)]
+struct Variant {
+    path: String,
+    platforms: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct GenerateResult {
+    path: String,
+    variants: Vec<Variant>,
+}
+
+/// Jobs with an agent working on them right now, so one is never continued twice at once.
+static RUNNING: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Runs a coding agent headless in the studio, on the chosen Claude account when there is one.
+/// Appends the readable activity to `activity` when given. The bool is true when the agent
+/// reported a usage, rate or credit limit.
+async fn run_agent(app: &AppHandle, id: &str, model: Option<&str>, account: Option<String>, prompt: &str, activity: Option<std::path::PathBuf>) -> (Result<(), String>, bool) {
+    let Some(bin) = providers::AGENT_CLIS.iter().find(|(i, _, _)| *i == id).map(|(_, _, b)| *b) else { return (Err("unknown agent".into()), false) };
+    let Some(args) = providers::agent_args(id, prompt, model) else { return (Err("unknown agent".into()), false) };
+    // Only folders we listed ourselves may be passed as CLAUDE_CONFIG_DIR.
+    let account = account.filter(|_| id == "claude");
+    if let Some(dir) = &account {
+        if !providers::claude_accounts().iter().any(|a| a.dir.as_deref() == Some(dir)) {
+            return (Err("unknown Claude account".into()), false);
+        }
+    }
+    let bin = match tool(bin) {
+        Ok(b) => b,
+        Err(e) => return (Err(e), false),
+    };
+    // The studio's own tools (earshot) come first on PATH so skills that call them work.
+    let path = workspace::agent_path();
+    let mut envs: Vec<(&str, &str)> = vec![("PATH", path.as_str())];
+    envs.extend(account.as_deref().map(|d| ("CLAUDE_CONFIG_DIR", d)));
+
+    let skills = workspace::installed_skills();
+    let who = format!("{id}{}{}", model.map(|m| format!(" ({m})")).unwrap_or_default(), account.as_deref().map(|_| " on the chosen account").unwrap_or(""));
+    proc::log(app, format!("starting {who} with {} skills on offer: {}", skills.len(), skills.join(", ")));
+    use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
+    let used = Arc::new(Mutex::new(std::collections::BTreeSet::<String>::new()));
+    let limited = Arc::new(AtomicBool::new(false));
+    let file = activity.and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok()).map(Mutex::new).map(Arc::new);
+    let (seen, hit, out) = (used.clone(), limited.clone(), file.clone());
+    let map: proc::LineMap = Arc::new(move |line: &str| {
+        let lines = agent_log::describe(line);
+        for l in &lines {
+            if let Some(skill) = agent_log::skill_of(l) {
+                seen.lock().unwrap().insert(skill);
+            }
+            if agent_log::is_limit(l) {
+                hit.store(true, Ordering::Relaxed);
+            }
+            if let Some(f) = &out {
+                use std::io::Write;
+                let _ = writeln!(f.lock().unwrap(), "{l}");
+            }
+        }
+        lines
+    });
+    let result = proc::run_mapped(app, &bin, &args, &workspace::root(), &envs, map).await;
+    let used: Vec<String> = used.lock().unwrap().iter().cloned().collect();
+    proc::log(app, if used.is_empty() { "skills used: none opened".to_string() } else { format!("skills used: {}", used.join(", ")) });
+    let limited = limited.load(Ordering::Relaxed);
+    if limited {
+        proc::log(app, format!("{id} hit a usage limit"));
+    }
+    (result, limited)
+}
+
+/// Turns a request into a saved job and runs it.
+#[tauri::command]
+async fn generate(app: AppHandle, req: GenerateRequest) -> Result<GenerateResult, String> {
+    let plan = export::plan(&req.platforms)?;
+    // A series episode gets its number, its file name and the Series Context Protocol.
+    let episode = match &req.series {
+        Some(slug) => {
+            let dir = workspace::series_dir();
+            let n = series::next_episode(&dir, slug)?;
+            Some((slug.clone(), n, series::context(&dir, slug, n, &workspace::prompt("series"))?))
+        }
+        None => None,
+    };
+    let idea = match (req.idea.trim(), &episode) {
+        ("", None) => return Err("describe the video first".into()),
+        ("", Some(_)) => "Make the next episode: follow the bible's pattern and pick up the open threads.".to_string(),
+        (idea, _) => idea.to_string(),
+    };
+    let out_rel = match &episode {
+        Some((slug, n, _)) => format!("renders/{slug}-ep{n:02}-{}.mp4", now()),
+        None => format!("renders/video-{}.mp4", now()),
+    };
+    let id = std::path::Path::new(&out_rel).file_stem().unwrap().to_string_lossy().into_owned();
+    let resources_brief = attach_resources(&app, &req.resources, &id).await?;
+    if let Some((slug, n, _)) = &episode {
+        proc::log(&app, format!("episode {n} of {slug}: the agent gets the bible, {} earlier episode notes and the series protocol", n - 1));
+    }
+    let template = workspace::prompt(if plan.vertical_master { "short-form" } else { "long-form" });
+    let thumbnail_rules = workspace::prompt("thumbnail");
+    let wants_thumbnail = !plan.vertical_master; // Shorts, TikTok and Reels pick a frame themselves
+    let brief = providers::agent_brief(&providers::Brief {
+        idea: &idea,
+        series_context: episode.as_ref().map(|(_, _, ctx)| ctx.as_str()),
+        resources: &resources_brief,
+        template: &template,
+        vertical: plan.vertical_master,
+        out_rel: &out_rel,
+        skill_index: &workspace::skill_index(),
+        thumbnail_rules: (wants_thumbnail && matches!(req.thumbnail, Thumbnail::Same)).then_some(thumbnail_rules.as_str()),
+        pick_short_clip: !plan.vertical_cut_for.is_empty(),
+    });
+    let series_ctx = episode.as_ref().map(|(_, _, c)| format!("{c}\n\n")).unwrap_or_default();
+    let mut job = Job {
+        id,
+        created: now(),
+        ollama_user: format!("{series_ctx}{template}\n\nMake this video: {idea}\n\n{resources_brief}"),
+        idea,
+        out_rel,
+        vertical: plan.vertical_master,
+        cut_for: plan.vertical_cut_for,
+        cut_max: plan.cut_max_secs,
+        series: episode.map(|(slug, n, _)| (slug, n)),
+        wants_thumbnail,
+        thumbnail: req.thumbnail,
+        resources_brief,
+        brief,
+        status: "running".into(),
+        message: String::new(),
+        attempts: vec![],
+    };
+    jobs::save(&workspace::root(), &job)?;
+    run_job(&app, &mut job, &req.provider, false).await
+}
+
+/// Runs (or continues) a job with a provider, then the finishing steps. Records every outcome on the job,
+/// so a stopped job can be continued later by another agent, model or account.
+async fn run_job(app: &AppHandle, job: &mut Job, provider: &Provider, continuing: bool) -> Result<GenerateResult, String> {
+    let root = workspace::root();
+    {
+        let mut running = RUNNING.lock().unwrap();
+        if !running.insert(job.id.clone()) {
+            return Err("this job is already running".into());
+        }
+    }
+    let result = run_job_inner(app, job, provider, continuing).await;
+    RUNNING.lock().unwrap().remove(&job.id);
+    if let Err(e) = &result {
+        if job.status == "running" {
+            job.status = "stopped".into();
+            job.message = e.clone();
+        }
+    }
+    jobs::save(&root, job)?;
+    result
+}
+
+async fn run_job_inner(app: &AppHandle, job: &mut Job, provider: &Provider, continuing: bool) -> Result<GenerateResult, String> {
+    let root = workspace::root();
+    let video = root.join(&job.out_rel);
+    job.status = "running".into();
+    jobs::save(&root, job)?;
+
+    // A continued job whose video already exists only needs the finishing steps.
+    if !(continuing && video.exists()) {
+        let (label, outcome) = match provider {
+            Provider::Cli { id, model, account } => {
+                let label = format!("{id}{}", model.as_deref().filter(|m| !m.is_empty()).map(|m| format!(" ({m})")).unwrap_or_default());
+                let mut prompt = job.brief.clone();
+                if continuing {
+                    let since = job.created.saturating_sub(5);
+                    let activity = std::fs::read_to_string(jobs::activity_path(&root, &job.id)?).unwrap_or_default();
+                    prompt += &jobs::continuation(job, &jobs::tail(&activity, 40), &jobs::changed_files(&root, since, 60));
+                    proc::log(app, format!("continuing {} with {label}: it gets the brief, the files made so far and the last steps", job.id));
+                }
+                let (res, limited) = run_agent(app, id, model.as_deref(), account.clone(), &prompt, Some(jobs::activity_path(&root, &job.id)?)).await;
+                (label, if video.exists() { Ok(()) } else if limited { Err(("limit", res.err().unwrap_or_else(|| "usage limit".into()))) } else { Err(("stopped", res.err().unwrap_or_else(|| format!("the agent finished but {} was not created", job.out_rel)))) })
+            }
+            Provider::Ollama { model } => {
+                let label = format!("ollama {model}");
+                let res = ollama_scene(app, model, job, &video).await;
+                (label, res.map_err(|e| ("stopped", e)))
+            }
+        };
+        job.attempts.push(jobs::Attempt { agent: label.clone(), at: now(), outcome: match &outcome { Ok(()) => "made the video".into(), Err(("limit", _)) => "limit".into(), Err((_, e)) => format!("stopped: {e}") } });
+        if let Err((kind, e)) = outcome {
+            job.status = kind.into();
+            job.message = e.clone();
+            jobs::save(&root, job)?;
+            return Err(if kind == "limit" {
+                format!("{label} hit its usage limit. Pick another model or Claude account on Create and press Continue on the unfinished job.")
+            } else {
+                format!("{e}. You can continue this job with another model on Create.")
+            });
+        }
+    }
+
+    if let Some((slug, n)) = &job.series {
+        let title = export::read(&video).map(|m| m.title).filter(|t| !t.is_empty()).unwrap_or_else(|| format!("Episode {n}"));
+        if series::ensure_note(&workspace::series_dir(), slug, *n, &title, &job.idea)? {
+            proc::log(app, format!("the agent skipped the episode note, so a short one was saved to series/{slug}/episodes/{n:02}.md; add details there for better continuity"));
+        }
+    }
+    if job.wants_thumbnail {
+        make_thumbnail(app, &job.thumbnail, &job.out_rel, &job.resources_brief).await;
+    }
+
+    // Generate once: every vertical platform shares one cut fitted from the 16:9 master.
+    let mut variants = vec![];
+    if !job.cut_for.is_empty() {
+        let (start, end) = export::short_clip(&video, job.cut_max);
+        let cut = root.join(format!("{}-vertical.mp4", job.out_rel.trim_end_matches(".mp4")));
+        proc::log(app, format!("fitting {start:.0}s to {end:.0}s into 9:16 for {}", job.cut_for.join(", ")));
+        let args = ffmpeg::fit_args(&video.to_string_lossy(), &cut, 1080, 1920, start, end);
+        proc::run(app, &tool("ffmpeg")?, &args, &root, &[]).await?;
+        if let Some(mut meta) = export::read(&video) {
+            if job.cut_for.iter().any(|p| p == "shorts") && !meta.description.contains("#Shorts") {
+                meta.description.push_str("\n#Shorts");
+            }
+            export::write(&cut, &meta)?;
+        }
+        variants.push(Variant { path: cut.to_string_lossy().into(), platforms: job.cut_for.clone() });
+    }
+    job.status = "done".into();
+    job.message.clear();
+    Ok(GenerateResult { path: video.to_string_lossy().into(), variants })
+}
+
+/// A local Ollama model writes one Remotion scene, which the studio renders.
+async fn ollama_scene(app: &AppHandle, model: &str, job: &Job, video: &std::path::Path) -> Result<(), String> {
+    proc::log(app, format!("asking {model} for a Remotion scene..."));
+    let system = providers::remotion_system_prompt(&workspace::skills_dir());
+    let (m, user) = (model.to_string(), job.ollama_user.clone());
+    let reply = blocking(move || providers::ollama_chat(&m, &system, &user)).await?;
+    let code = providers::extract_code(&reply);
+    if !code.contains("export const Generated") {
+        return Err("the model did not return a Generated component; try again or a stronger model".into());
+    }
+    std::fs::write(workspace::root().join("src/Generated.tsx"), code).map_err(|e| e.to_string())?;
+    proc::log(app, "wrote src/Generated.tsx, rendering...");
+    remotion_render(app, &job.out_rel, job.vertical).await?;
+    describe_with_ollama(app, model.to_string(), job.idea.clone(), video.to_path_buf()).await;
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct JobSummary {
+    id: String,
+    idea: String,
+    status: String,
+    message: String,
+    last_agent: String,
+    at: u64,
+    running: bool,
+}
+
+/// Claude Code session transcripts for the studio folder, across the default login and every account.
+fn claude_transcripts() -> Vec<std::path::PathBuf> {
+    // Claude Code names a project's folder after its path with separators turned into dashes.
+    let key: String = workspace::root().to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' }).collect();
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let mut seen = std::collections::BTreeSet::new();
+    providers::claude_accounts()
+        .iter()
+        .map(|a| a.dir.as_ref().map(std::path::PathBuf::from).unwrap_or_else(|| home.join(".claude")).join("projects").join(&key))
+        .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .filter(|p| seen.insert(p.file_name().map(|n| n.to_owned())))
+        .collect()
+}
+
+/// Jobs that stopped before finishing (usage limit, error, the app closing), newest first.
+/// The first call also recovers runs that stopped before jobs were saved, from Claude Code's transcripts.
+#[tauri::command]
+async fn jobs_unfinished() -> Vec<JobSummary> {
+    static RECOVERED: std::sync::Once = std::sync::Once::new();
+    let _ = blocking(|| {
+        RECOVERED.call_once(|| {
+            let _ = jobs::recover(&workspace::root(), &claude_transcripts());
+        });
+        Ok(())
+    })
+    .await;
+    let running = RUNNING.lock().unwrap().clone();
+    jobs::unfinished(&workspace::root())
+        .into_iter()
+        .take(12)
+        .map(|j| {
+            let last = j.attempts.last();
+            JobSummary {
+                running: running.contains(&j.id),
+                last_agent: last.map(|a| a.agent.clone()).unwrap_or_default(),
+                at: last.map(|a| a.at).unwrap_or(j.created),
+                id: j.id,
+                idea: j.idea,
+                status: j.status,
+                message: j.message,
+            }
+        })
+        .collect()
+}
+
+/// Continues a stopped job with whichever agent, model or account is picked now.
+#[tauri::command]
+async fn job_continue(app: AppHandle, id: String, provider: Provider) -> Result<GenerateResult, String> {
+    let mut job = jobs::load(&workspace::root(), &id)?;
+    if job.status == "done" {
+        return Err("this job already finished".into());
+    }
+    run_job(&app, &mut job, &provider, true).await
+}
+
+#[tauri::command]
+fn job_discard(id: String) -> Result<(), String> {
+    let root = workspace::root();
+    let mut job = jobs::load(&root, &id)?;
+    if RUNNING.lock().unwrap().contains(&id) {
+        return Err("this job is running".into());
+    }
+    job.status = "discarded".into();
+    jobs::save(&root, &job)
+}
+
+/// Copies attached files into the studio and pulls frames from reference videos so agents that read
+/// images can study them. Returns the prompt section describing them.
+async fn attach_resources(app: &AppHandle, list: &[resources::Resource], job: &str) -> Result<String, String> {
+    if list.is_empty() {
+        return Ok(String::new());
+    }
+    let root = workspace::root();
+    let staged = resources::stage(list, &root, job)?;
+    proc::log(app, format!("attached {} file{}: {}", staged.len(), if staged.len() == 1 { "" } else { "s" },
+        staged.iter().map(|s| format!("{} ({})", s.rel.rsplit('/').next().unwrap_or(""), if s.asset { "use in video" } else { "reference" })).collect::<Vec<_>>().join(", ")));
+    for s in staged.iter().filter(|s| s.frames.is_some()) {
+        let frames = s.frames.as_deref().unwrap();
+        std::fs::create_dir_all(root.join(frames)).map_err(|e| e.to_string())?;
+        // One frame every 4 seconds, up to 8, small enough for an agent to read.
+        let args = ["-hide_banner", "-loglevel", "error", "-y", "-i", &s.rel, "-vf", "fps=1/4,scale=640:-2", "-frames:v", "8", &format!("{frames}/frame-%02d.jpg")]
+            .map(String::from).to_vec();
+        if let Err(e) = proc::run(app, &tool("ffmpeg")?, &args, &root, &[]).await {
+            proc::log(app, format!("could not pull frames from {}: {e}", s.rel));
+        }
+    }
+    Ok(resources::brief_section(&staged))
+}
+
+/// Best effort: the video already exists, so a thumbnail failure only logs, then falls back to a frame.
+async fn make_thumbnail(app: &AppHandle, how: &Thumbnail, out_rel: &str, resources_brief: &str) {
+    let video = workspace::root().join(out_rel);
+    if let Thumbnail::Agent { id, model, account } = how {
+        let title = export::read(&video).map(|m| m.title).unwrap_or_default();
+        let brief = providers::thumbnail_brief(&workspace::prompt("thumbnail"), out_rel, &title, resources_brief);
+        proc::log(app, format!("asking {id} for the thumbnail..."));
+        if let (Err(e), _) = run_agent(app, id, model.as_deref(), account.clone(), &brief, None).await {
+            proc::log(app, format!("thumbnail agent failed: {e}"));
+        }
+    }
+    if export::thumbnail(&video).is_some() {
+        return;
+    }
+    let thumb = video.with_extension("thumb.jpg");
+    let edit = ffmpeg::Edit::Thumbnail { input: video.to_string_lossy().into(), at: "3".into() };
+    let result = match (ffmpeg::args(&edit, &thumb, None), tool("ffmpeg")) {
+        (Ok(args), Ok(bin)) => proc::run(app, &bin, &args, &workspace::root(), &[]).await,
+        (Err(e), _) | (_, Err(e)) => Err(e),
+    };
+    if let Err(e) = result {
+        proc::log(app, format!("could not save a thumbnail frame: {e}"));
+    }
+}
+
+/// Ollama runs cannot write files, so ask once more for the upload metadata.
+/// Best effort: the video already exists, so failures only log.
+async fn describe_with_ollama(app: &AppHandle, model: String, idea: String, video: std::path::PathBuf) {
+    let ask = format!("Write YouTube upload metadata for this video: {idea}\n{}", providers::METADATA_SPEC);
+    let reply = blocking(move || providers::ollama_chat(&model, "Reply with one JSON object only.", &ask)).await;
+    let meta = reply.ok().and_then(|r| serde_json::from_str::<export::Meta>(&providers::extract_code(&r)).ok());
+    match meta {
+        Some(mut m) => {
+            if m.privacy.is_empty() {
+                m.privacy = "private".into();
+            }
+            let _ = export::write(&video, &m);
+        }
+        None => proc::log(app, "the model did not return usable upload metadata; fill it in on the Publish page"),
+    }
+}
+
+#[tauri::command]
+async fn render(app: AppHandle, vertical: bool) -> Result<Generated, String> {
+    let out_rel = format!("renders/video-{}.mp4", now());
+    remotion_render(&app, &out_rel, vertical).await?;
+    Ok(Generated { path: workspace::root().join(out_rel).to_string_lossy().into() })
+}
+
+#[tauri::command]
+async fn open_studio(app: AppHandle) -> Result<(), String> {
+    ensure_npm(&app).await?;
+    let npx = tool("npx")?;
+    tauri::async_runtime::spawn(async move {
+        let r = proc::run(&app, &npx, &["remotion".into(), "studio".into()], &workspace::root(), &[]).await;
+        proc::log(&app, format!("Remotion Studio stopped: {r:?}"));
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn list_media() -> Vec<workspace::MediaFile> {
+    workspace::list_renders()
+}
+
+#[tauri::command]
+async fn edit(app: AppHandle, edit: ffmpeg::Edit) -> Result<Generated, String> {
+    let dir = workspace::renders_dir();
+    let stamp = now();
+    let out = ffmpeg::output_path(&edit, &dir, stamp);
+    let list_path = dir.join(format!(".concat-{stamp}.txt"));
+    let list = match &edit {
+        ffmpeg::Edit::Concat { inputs } => {
+            std::fs::write(&list_path, ffmpeg::concat_list(inputs)).map_err(|e| e.to_string())?;
+            Some(list_path.as_path())
+        }
+        _ => None,
+    };
+    let args = ffmpeg::args(&edit, &out, list)?;
+    let result = proc::run(&app, &tool("ffmpeg")?, &args, &dir, &[]).await;
+    let _ = std::fs::remove_file(&list_path);
+    result?;
+    Ok(Generated { path: out.to_string_lossy().into() })
+}
+
+/// Copies a file the user attaches to a prompt into ~/VideoStudio/attachments, so it can be previewed and
+/// stays available even if the original moves. Returns the new path and its kind.
+#[tauri::command]
+fn add_attachment(path: String) -> Result<Value, String> {
+    let src = std::path::Path::new(&path);
+    if !src.is_file() {
+        return Err(format!("{path} is not a file"));
+    }
+    let dir = workspace::root().join("attachments");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let name = src.file_name().ok_or("not a file")?.to_string_lossy().into_owned();
+    let mut to = dir.join(&name);
+    if to.exists() {
+        to = dir.join(format!("{}-{name}", now()));
+    }
+    std::fs::copy(src, &to).map_err(|e| format!("{path}: {e}"))?;
+    Ok(json!({ "path": to, "kind": resources::kind(&to), "name": name }))
+}
+
+/// Copies outside footage into the studio so it shows in the library and can be previewed.
+#[tauri::command]
+fn import_media(paths: Vec<String>) -> Result<usize, String> {
+    let dir = workspace::renders_dir();
+    for p in &paths {
+        let src = std::path::Path::new(p);
+        let name = src.file_name().ok_or("not a file")?;
+        let mut to = dir.join(name);
+        if to.exists() {
+            to = dir.join(format!("{}-{}", now(), name.to_string_lossy()));
+        }
+        std::fs::copy(src, to).map_err(|e| format!("{p}: {e}"))?;
+    }
+    Ok(paths.len())
+}
+
+/// Metadata and thumbnail the agent left next to a render, for the Export form.
+#[tauri::command]
+fn video_meta(path: String) -> Value {
+    let video = std::path::Path::new(&path);
+    json!({ "meta": export::read(video), "thumbnail": export::thumbnail(video) })
+}
+
+#[tauri::command]
+async fn export_for_youtube(app: AppHandle, video: String, folder: String, meta: export::Meta) -> Result<String, String> {
+    let out = blocking(move || export::export(std::path::Path::new(&video), std::path::Path::new(&folder), &meta)).await?;
+    proc::log(&app, format!("exported to {}", out.display()));
+    Ok(out.to_string_lossy().into())
+}
+
+/// Renders the editor's timeline to a new file in renders/.
+#[tauri::command]
+async fn render_timeline(app: AppHandle, segments: Vec<timeline::Segment>, vertical: bool) -> Result<Generated, String> {
+    let (w, h) = if vertical { (1080, 1920) } else { (1920, 1080) };
+    let out = workspace::renders_dir().join(format!("edit-{}.mp4", now()));
+    let ffprobe = tool("ffprobe")?;
+    let out2 = out.clone();
+    let args = blocking(move || timeline::args(&segments, w, h, &out2, |f| timeline::probe_has_audio(&ffprobe, f))).await?;
+    proc::run(&app, &tool("ffmpeg")?, &args, &workspace::renders_dir(), &[]).await?;
+    Ok(Generated { path: out.to_string_lossy().into() })
+}
+
+#[tauri::command]
+fn series_list() -> Vec<series::SeriesInfo> {
+    series::list(&workspace::series_dir())
+}
+
+#[tauri::command]
+fn series_create(new: series::NewSeries) -> Result<series::SeriesInfo, String> {
+    series::create(&workspace::series_dir(), &new)
+}
+
+#[tauri::command]
+fn series_episodes(slug: String) -> Result<Value, String> {
+    let dir = workspace::series_dir();
+    Ok(json!({ "episodes": series::episodes(&dir, &slug)?, "next": series::next_episode(&dir, &slug)? }))
+}
+
+#[tauri::command]
+async fn clipforge_send(app: AppHandle, video: String, meta: export::Meta) -> Result<String, String> {
+    let id = blocking(move || clipforge::send(std::path::Path::new(&video), &meta)).await?;
+    proc::log(&app, format!("sent to ClipForge ({id}); it uploads with your connected channel"));
+    Ok(id)
+}
+
+#[tauri::command]
+fn clipforge_result(id: String) -> Result<Option<Value>, String> {
+    clipforge::result(&id)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    proc::inherit_shell_path();
+    if let Err(e) = workspace::ensure() {
+        eprintln!("could not create the studio workspace: {e}");
+    }
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![
+            info,
+            agent_models,
+            install_skills,
+            generate,
+            render,
+            open_studio,
+            list_media,
+            edit,
+            import_media,
+            add_attachment,
+            video_meta,
+            export_for_youtube,
+            render_timeline,
+            jobs_unfinished,
+            job_continue,
+            job_discard,
+            series_list,
+            series_create,
+            series_episodes,
+            clipforge_send,
+            clipforge_result
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Video Studio");
+}

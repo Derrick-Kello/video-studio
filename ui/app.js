@@ -1,0 +1,908 @@
+const { invoke, convertFileSrc } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+const dialog = window.__TAURI__.dialog;
+const opener = window.__TAURI__.opener;
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const el = (tag, props = {}, ...kids) => {
+  const n = Object.assign(document.createElement(tag), props);
+  n.append(...kids);
+  return n;
+};
+
+const store = {
+  get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set: (k, v) => localStorage.setItem(k, JSON.stringify(v)),
+};
+
+let info = null;
+let media = [];
+let current = null; // path of the clip shown in the library
+const selected = new Set();
+
+// ---------- motion ----------
+const EASE_OUT = "cubic-bezier(0.23, 1, 0.32, 1)";
+const EASE_IN_OUT = "cubic-bezier(0.77, 0, 0.175, 1)";
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+let keyboardLast = false; // keyboard-driven changes never animate
+let lastPressed = null; // the button the pointer pressed last, for the busy sweep
+addEventListener("keydown", () => (keyboardLast = true), true);
+addEventListener("pointerdown", (e) => { keyboardLast = false; lastPressed = e.target.closest?.("button"); }, true);
+const motion = (node, frames, opts) => (calm.matches || keyboardLast || !node?.animate ? null : node.animate(frames, opts));
+// 4. Text that changes in place blurs through instead of snapping.
+const morph = (node) => motion(node, [{ opacity: 0.35, filter: "blur(4px)", transform: "translateY(2px)" }, { opacity: 1, filter: "blur(0)", transform: "none" }], { duration: 260, easing: EASE_OUT });
+// Replays a CSS entrance class on a container.
+const replay = (node, cls) => { node.classList.remove(cls); void node.offsetWidth; node.classList.add(cls); };
+
+addEventListener("pointerdown", () => document.documentElement.classList.add("pointer"), true);
+addEventListener("keydown", () => document.documentElement.classList.remove("pointer"), true);
+
+const appearance = localStorage.getItem("appearance") || "system";
+$$("input[name=appearance]").forEach((r) => {
+  r.checked = r.value === appearance;
+  r.onchange = () => applyAppearance(r.value);
+});
+
+// ---------- log and busy state ----------
+const logEl = $("#log");
+// 1. The loading screen follows the job through its stages, using what the agent reports.
+const making = (() => {
+  const stages = ["Planning the video", "Choosing skills", "Building the scenes", "Rendering frames", "Finishing up"];
+  let stage = -1, active = false;
+  const set = (i, detail) => {
+    if (!active) return;
+    if (i > stage) {
+      stage = i;
+      $("#making-stage").textContent = stages[i];
+      morph($("#making-stage"));
+      $$("#making-steps li").forEach((li, n) => { li.classList.toggle("is-done", n < i); li.classList.toggle("is-now", n === i); });
+    }
+    if (detail) { $("#making-detail").textContent = detail; morph($("#making-detail")); }
+  };
+  const short = (t, n = 90) => (t.length > n ? t.slice(0, n - 1) + "..." : t);
+  return {
+    start(title = "") {
+      active = true; stage = -1;
+      $("#making").hidden = false;
+      if (/^Rendering/.test(title)) set(3, "Rendering the frames of src/Generated.tsx");
+      else set(0, "Reading your idea");
+    },
+    stop() { active = false; $("#making").hidden = true; },
+    feed(line) {
+      if (!active) return;
+      let m;
+      if (/^attached /.test(line)) set(0, "Studying the files you attached");
+      else if (/^episode \d+ of /.test(line)) set(0, "Reading the series bible and earlier episodes");
+      else if ((m = line.match(/^skill: (\S+)/))) set(1, `Using the ${m[1]} skill`);
+      else if ((m = line.match(/^write: (.+)/))) set(2, "Writing " + m[1].split("/").pop());
+      else if (/^\$ .*(remotion (render|still)|hyperframes|ffmpeg)/.test(line)) set(3, "Rendering the frames");
+      else if (/^fitting /.test(line)) set(4, "Fitting it for vertical platforms");
+      else if (/for the thumbnail/.test(line)) set(4, "Making the thumbnail");
+      else if (/^agent finished/.test(line)) set(4, line.replace(/^agent /, "Agent "));
+      else if ((m = line.match(/^agent: (.+)/s))) set(stage, short(m[1].split("\n")[0]));
+    },
+  };
+})();
+
+// Each line gets a kind from its prefix so skills, commands, agent messages and errors read apart.
+const lineKind = (l) =>
+  l.startsWith("skill: ") || l.startsWith("skills used:") || / skills on offer: /.test(l) ? "skill"
+  : l.startsWith("$ ") ? "cmd"
+  : l.startsWith("agent: ") ? "agent"
+  : l.startsWith("write: ") ? "write"
+  : /^(Error|agent error|.*failed)/i.test(l) ? "err"
+  : /^(agent started|agent finished|episode \d)/.test(l) ? "step" : "";
+function log(line) {
+  making.feed(line);
+  const atBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40;
+  logEl.append(el("span", { className: "ln " + lineKind(line), textContent: line + "\n" }));
+  while (logEl.childElementCount > 4000) logEl.firstElementChild.remove();
+  if (atBottom) logEl.scrollTop = logEl.scrollHeight;
+}
+listen("log", (e) => log(e.payload));
+$("#log-clear").onclick = () => logEl.replaceChildren();
+$("#log-expand").onclick = (e) => {
+  const tall = $("#log-panel").classList.toggle("is-tall");
+  if (tall && $("#log-panel").classList.contains("is-collapsed")) $("#log-toggle").click();
+  e.target.textContent = tall ? "Shrink" : "Expand";
+};
+$("#log-toggle").onclick = (e) => {
+  const collapsed = $("#log-panel").classList.toggle("is-collapsed");
+  e.target.textContent = collapsed ? "Show" : "Hide";
+};
+
+// The status island shows whatever is running; it glows only while a job is live.
+const island = $("#island");
+let clock = null;
+function bill(title, state, mode = "", glow = false) {
+  const before = $("#island-title-text").textContent + "|" + $("#busy").textContent;
+  if (title) $("#island-title-text").textContent = title;
+  $("#busy").textContent = state;
+  if (before !== $("#island-title-text").textContent + "|" + state) morph($(".island-text"));
+  for (const m of ["live", "done", "failed"]) island.classList.toggle("is-" + m, mode === m);
+  island.classList.toggle("is-glow", mode === "live" && glow);
+  $(".content").classList.toggle("is-making", mode === "live" && glow);
+  clearInterval(clock);
+  $("#island-time").textContent = "";
+  if (mode === "live") {
+    const start = Date.now();
+    const tick = () => {
+      const s = Math.floor((Date.now() - start) / 1000);
+      $("#island-time").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+    };
+    tick();
+    clock = setInterval(tick, 1000);
+  }
+}
+
+async function task(label, fn, title = label, glow = false) {
+  const pressed = lastPressed?.matches("[data-busy]") ? lastPressed : null;
+  $$("[data-busy]").forEach((b) => (b.disabled = true));
+  pressed?.setAttribute("aria-busy", "true");
+  if (glow) making.start(title);
+  bill(title, label + "...", "live", glow);
+  if ($("#log-panel").classList.contains("is-collapsed")) $("#log-toggle").click();
+  $("#create-screen").classList.toggle("is-generating", glow);
+  try {
+    const result = await fn();
+    bill(null, "Finished", "done");
+    return result;
+  } catch (err) {
+    log("Error: " + err);
+    bill(null, String(err).slice(0, 160), "failed");
+    throw err;
+  } finally {
+    $$("[data-busy]").forEach((b) => (b.disabled = false));
+    pressed?.removeAttribute("aria-busy");
+    if (glow) making.stop();
+    $("#create-screen").classList.remove("is-generating");
+  }
+}
+const quiet = (p) => p.catch(() => {});
+
+// ---------- navigation ----------
+// 6. One selection pill glides to the active page.
+function movePill() {
+  const tab = $(".tab.is-active");
+  if (tab) $("#tab-pill").style.transform = `translateY(${tab.offsetTop}px)`;
+}
+requestAnimationFrame(() => { movePill(); requestAnimationFrame(() => $("#tab-pill").classList.remove("no-motion")); });
+
+function show(view) {
+  $$(".tab").forEach((t) => t.classList.toggle("is-active", t.dataset.view === view));
+  movePill();
+  $$(".view").forEach((v) => v.classList.toggle("is-active", v.id === "view-" + view));
+  if (view === "library" || view === "publish" || view === "edit") refreshMedia();
+  if (view === "edit") renderTimeline();
+  if (view === "series") loadSeries();
+}
+$$(".tab").forEach((t) => (t.onclick = () => show(t.dataset.view)));
+
+// ---------- providers: agents and local models already on this Mac ----------
+function fillProviderSelect() {
+  const sel = $("#provider");
+  const prev = sel.value || store.get("lastProvider", "");
+  sel.replaceChildren();
+  const agents = el("optgroup", { label: "Agents on this machine" });
+  for (const c of info.clis) {
+    agents.append(el("option", { value: "cli:" + c.id, disabled: !c.path, textContent: c.path ? c.name : `${c.name} (not found)` }));
+  }
+  sel.append(agents);
+  fillAccounts();
+  if (info.ollama.length) {
+    const local = el("optgroup", { label: "Local models (Ollama)" });
+    for (const m of info.ollama) local.append(el("option", { value: "ollama:" + m, textContent: m }));
+    sel.append(local);
+  }
+  const firstOk = [...sel.options].find((o) => !o.disabled);
+  sel.value = [...sel.options].some((o) => o.value === prev && !o.disabled) ? prev : firstOk?.value ?? "";
+  onProviderChange();
+}
+
+// Two agent slots share one model and account picker: the video agent and the thumbnail agent.
+// Each remembers its own model per agent and its own Claude account.
+const slots = {
+  video: { list: "#cli-model-list", input: "#cli-model", account: "#account", accountRow: "#account-row", modelKey: "model:", accountKey: "claudeAccount", select: "#provider" },
+  thumb: { list: "#thumb-model-list", input: "#thumb-model", account: "#thumb-account", accountRow: "#thumb-account-row", modelKey: "thumbModel:", accountKey: "thumbAccount", select: "#thumb-by" },
+};
+const slotAgent = (slot) => { const v = $(slots[slot].select).value; return v.startsWith("cli:") ? v.slice(4) : null; };
+
+// Model lists per agent (Claude aliases, everything `opencode models` knows), fetched once each.
+const modelCache = {};
+async function loadModels(slot, id) {
+  const cfg = slots[slot], list = $(cfg.list), input = $(cfg.input);
+  const models = (modelCache[id] ??= await invoke("agent_models", { id }).catch(() => []));
+  if (slotAgent(slot) !== id) return; // the user switched agents while this loaded
+  list.hidden = !models.length;
+  input.hidden = !!models.length;
+  input.value = store.get(cfg.modelKey + id, "");
+  if (!models.length) return;
+  const groups = {};
+  for (const m of models) (groups[m.includes("/") ? m.split("/")[0] : ""] ??= []).push(m);
+  const option = (m, prefix) => el("option", { value: m, textContent: prefix ? m.slice(prefix.length + 1) : m });
+  list.replaceChildren(el("option", { value: "", textContent: "Agent default" }),
+    ...Object.entries(groups).map(([p, ms]) => p ? el("optgroup", { label: p }, ...ms.map((m) => option(m, p))) : ms.map((m) => option(m))).flat());
+  list.value = models.includes(input.value) ? input.value : "";
+}
+const modelValue = (slot) => ($(slots[slot].list).hidden ? $(slots[slot].input).value.trim() : $(slots[slot].list).value);
+for (const slot of Object.keys(slots)) {
+  const save = () => { const id = slotAgent(slot); if (id) store.set(slots[slot].modelKey + id, modelValue(slot)); };
+  $(slots[slot].list).onchange = save;
+  $(slots[slot].input).onchange = save;
+  $(slots[slot].account).onchange = () => store.set(slots[slot].accountKey, $(slots[slot].account).value);
+}
+
+function fillAccounts() {
+  const accounts = info.claudeAccounts || [];
+  for (const cfg of Object.values(slots)) {
+    $(cfg.account).replaceChildren(...accounts.map((a) => el("option", { value: a.dir || "", textContent: a.email ? `${a.name} · ${a.email}` : a.name })));
+    const saved = store.get(cfg.accountKey, "");
+    if (accounts.some((a) => (a.dir || "") === saved)) $(cfg.account).value = saved;
+  }
+}
+const showAccount = (slot) => { $(slots[slot].accountRow).hidden = slotAgent(slot) !== "claude" || (info.claudeAccounts || []).length < 2; };
+
+function onProviderChange() {
+  const v = $("#provider").value;
+  store.set("lastProvider", v);
+  const isCli = v.startsWith("cli:");
+  $("#cli-model-row").hidden = !isCli;
+  showAccount("video");
+  if (isCli) loadModels("video", v.slice(4));
+  $("#provider-note").textContent = !v
+    ? "No AI tool found. Install and sign in to Claude Code, OpenCode, Codex, Gemini CLI, Cursor CLI or Qwen Code, or run Ollama, then restart."
+    : isCli
+      ? "Describe the look you want. The agent reads every installed skill, picks and combines the ones that fit, and renders the MP4."
+      : "Local models write one Remotion scene, which the studio renders. Use a coding agent for skills like HyperFrames or Onetake.";
+}
+$("#provider").onchange = onProviderChange;
+
+function providerPayload() {
+  const [kind, ...rest] = $("#provider").value.split(":");
+  const id = rest.join(":");
+  if (kind === "cli") return { kind: "cli", id, model: modelValue("video") || null, account: id === "claude" ? $("#account").value || null : null };
+  return { kind: "ollama", model: id };
+}
+
+// ---------- create ----------
+function showVideo(video, empty, path, reveal = false) {
+  video.src = convertFileSrc(path) + "?t=" + Date.now();
+  video.hidden = false;
+  empty.hidden = true;
+  if (reveal && !calm.matches) replay(video, "reveal"); // 2. a new render sharpens in
+}
+// ---------- platforms: one generation, fitted to every selected platform ----------
+const selectedPlatforms = () => $$("#platforms input:checked").map((i) => i.value);
+const vertical = () => !selectedPlatforms().includes("youtube");
+
+function fillPlatforms() {
+  const saved = store.get("platforms", ["youtube"]);
+  $("#platforms").replaceChildren(...info.platforms.map((p) => {
+    const box = el("input", { type: "checkbox", value: p.id, checked: saved.includes(p.id) });
+    box.onchange = () => {
+      if (!selectedPlatforms().length) box.checked = true; // always at least one
+      store.set("platforms", selectedPlatforms());
+      updatePlan();
+    };
+    return el("label", {}, box, el("span", { className: "frame " + (p.vertical ? "frame-tall" : "frame-wide"), ariaHidden: "true" }), p.name);
+  }));
+  updatePlan();
+}
+
+function updatePlan() {
+  const picked = selectedPlatforms();
+  const names = (ids) => ids.map((id) => info.platforms.find((p) => p.id === id).name).join(", ");
+  const shorts = picked.filter((id) => id !== "youtube");
+  $("#plan-note").textContent = !vertical()
+    ? shorts.length
+      ? `Made once as a 16:9 video. The agent marks its best moment and FFmpeg fits that into one 9:16 cut for ${names(shorts)}.`
+      : "Made as a 16:9 long-form video with the long-form template."
+    : `Made once as a 9:16 short with the short-form template, ready for ${names(picked)}.`;
+  $("#thumb-group").hidden = vertical(); // vertical platforms pick a frame themselves
+}
+
+function fillThumbnailAgents() {
+  const sel = $("#thumb-by");
+  const saved = store.get("thumbBy", "same");
+  sel.replaceChildren(
+    el("option", { value: "same", textContent: "Same agent as the video" }),
+    el("option", { value: "frame", textContent: "A frame from the video (no AI)" }),
+    el("optgroup", { label: "Another agent" }, ...info.clis.filter((c) => c.path).map((c) => el("option", { value: "cli:" + c.id, textContent: c.name }))),
+  );
+  sel.value = [...sel.options].some((o) => o.value === saved) ? saved : "same";
+  sel.onchange = () => { store.set("thumbBy", sel.value); onThumbChange(); };
+  onThumbChange();
+}
+
+function onThumbChange() {
+  const id = slotAgent("thumb");
+  $("#thumb-model-row").hidden = !id;
+  showAccount("thumb");
+  if (id) loadModels("thumb", id);
+}
+
+function thumbnailPayload() {
+  const v = $("#thumb-by").value;
+  if (!v.startsWith("cli:")) return { kind: v };
+  const id = v.slice(4);
+  return { kind: "agent", id, model: modelValue("thumb") || null, account: id === "claude" ? $("#thumb-account").value || null : null };
+}
+
+$("#create-form").onsubmit = (e) => {
+  e.preventDefault();
+  if (!$("#provider").value) return log("Pick a model first (Setup lists what was found).");
+  const idea = $("#idea").value.trim();
+  quiet(task("Generating", async () => {
+    const out = await invoke("generate", {
+      req: { provider: providerPayload(), idea: $("#idea").value, platforms: selectedPlatforms(), thumbnail: thumbnailPayload(), series: $("#series-pick").value || null,
+        resources: attached.map(({ path, role, note }) => ({ path, role, note: note || "" })) },
+    });
+    log("Saved " + out.path);
+    for (const v of out.variants) log(`Fitted for ${v.platforms.join(", ")}: ${v.path}`);
+    if ($("#series-pick").value) loadSeries();
+    showVideo($("#create-preview"), $("#create-empty"), out.path, true);
+  }, idea ? (idea.length > 70 ? idea.slice(0, 68) + "..." : idea) : "Next episode of " + ($("#series-pick").selectedOptions[0]?.textContent.split(" (next")[0] || "the series"), true)).then(loadJobs);
+};
+// ---------- unfinished jobs: continue on another model, model or account ----------
+const ago = (secs) => {
+  const m = Math.max(0, Math.round((Date.now() / 1000 - secs) / 60));
+  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
+};
+function jobStatus(j) {
+  if (j.running) return ["running", "Running now"];
+  if (j.status === "running") return ["stopped", "Interrupted when the app closed"];
+  if (j.status === "limit") return ["limit", `${j.last_agent || "The agent"} hit its usage limit ${ago(j.at)}`];
+  return ["stopped", `Stopped ${ago(j.at)}: ${j.message}`];
+}
+
+async function loadJobs() {
+  const list = await invoke("jobs_unfinished").catch(() => []);
+  $("#unfinished").hidden = !list.length;
+  $("#jobs-badge").hidden = !list.length;
+  $("#jobs-badge").textContent = list.length;
+  $("#jobs-badge").ariaLabel = `${list.length} unfinished job${list.length === 1 ? "" : "s"}`;
+  $("#jobs-list").replaceChildren(...list.map((j) => {
+    const [kind, text] = jobStatus(j);
+    const go = el("button", { type: "button", textContent: "Continue", disabled: j.running });
+    go.dataset.busy = "";
+    go.onclick = () => continueJob(j);
+    const drop = el("button", { type: "button", className: "plain", textContent: "Discard", disabled: j.running });
+    drop.onclick = async () => { await invoke("job_discard", { id: j.id }).catch((e) => log("Error: " + e)); loadJobs(); };
+    return el("li", {},
+      el("span", { className: "job-title", textContent: j.idea, title: j.idea }),
+      el("span", { className: "actions" }, drop, go),
+      el("span", { className: "job-status " + kind }, el("span", { className: "dot" }), el("span", { textContent: text, title: text })));
+  }));
+}
+
+function continueJob(j) {
+  if (!$("#provider").value) return log("Pick a model above to continue with.");
+  const title = "Continuing: " + (j.idea.length > 56 ? j.idea.slice(0, 54) + "..." : j.idea);
+  quiet(task("Continuing", async () => {
+    const out = await invoke("job_continue", { id: j.id, provider: providerPayload() });
+    log("Saved " + out.path);
+    showVideo($("#create-preview"), $("#create-empty"), out.path, true);
+    for (const v of out.variants) log(`Fitted for ${v.platforms.join(", ")}: ${v.path}`);
+    loadSeries();
+  }, title, true)).then(loadJobs);
+  setTimeout(loadJobs, 300); // shows it as running
+}
+
+$("#render-btn").onclick = () => quiet(task("Rendering", async () => {
+  const out = await invoke("render", { vertical: vertical() });
+  showVideo($("#create-preview"), $("#create-empty"), out.path);
+}, "Rendering scene", true));
+$("#studio-btn").onclick = () => quiet(task("Starting Remotion Studio", () => invoke("open_studio")));
+
+// ---------- library ----------
+const human = (b) => (b > 1e9 ? (b / 1e9).toFixed(1) + " GB" : b > 1e6 ? (b / 1e6).toFixed(1) + " MB" : Math.ceil(b / 1e3) + " KB");
+const isVideo = (p) => /\.(mp4|mov|m4v|webm|mkv)$/i.test(p);
+
+const svgIcon = (id) => {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "icon");
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", "#" + id);
+  svg.append(use);
+  return svg;
+};
+const when = (secs) => new Date(secs * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+
+function thumb(m) {
+  if (isVideo(m.path)) return el("video", { src: convertFileSrc(m.path) + "#t=0.5", muted: true, preload: "metadata", ariaHidden: "true" });
+  if (/\.(jpe?g|png|webp)$/i.test(m.path)) return el("img", { src: convertFileSrc(m.path), alt: "" });
+  return svgIcon("i-library");
+}
+
+async function refreshMedia() {
+  media = (await invoke("list_media")).filter((m) => isVideo(m.path) || /\.(jpe?g|png|webp)$/i.test(m.path));
+  for (const p of [...selected]) if (!media.some((m) => m.path === p)) selected.delete(p);
+  const list = $("#media");
+  list.replaceChildren(...media.map((m) => {
+    const box = el("input", { type: "checkbox", checked: selected.has(m.path), ariaLabel: "Tick " + m.name + " to join" });
+    box.onclick = (e) => { e.stopPropagation(); box.checked ? selected.add(m.path) : selected.delete(m.path); };
+    const li = el("li", { className: m.path === current ? "is-current" : "", tabIndex: 0, title: m.name },
+      box, el("div", { className: "thumb" }, thumb(m)),
+      el("span", { className: "name", textContent: m.name }),
+      el("span", { className: "meta" }, el("span", { textContent: human(m.bytes) }), el("span", { textContent: when(m.modified) })));
+    li.dataset.path = m.path;
+    li.onclick = () => openClip(m.path);
+    li.onkeydown = (e) => e.key === "Enter" && openClip(m.path);
+    return li;
+  }));
+  replay(list, "cascade");
+  if (!media.length) {
+    list.append(el("li", { className: "empty-frames" }, el("b", { textContent: "No videos yet" }),
+      "Generate one in Create, or import footage you shot to trim, reframe and publish it."));
+  }
+  const add = $("#ed-add");
+  const keepAdd = add.value;
+  add.replaceChildren(...media.filter((m) => isVideo(m.path)).map((m) => el("option", { value: m.path, textContent: m.name })));
+  if ([...add.options].some((o) => o.value === keepAdd)) add.value = keepAdd;
+  const up = $("#up-file");
+  const keep = up.value;
+  up.replaceChildren(...media.filter((m) => isVideo(m.path)).map((m) => el("option", { value: m.path, textContent: m.name })));
+  if ([...up.options].some((o) => o.value === keep)) up.value = keep;
+  if (up.value !== keep) loadMeta();
+}
+
+function openClip(path) {
+  current = path;
+  $$("#media li").forEach((li) => li.classList.toggle("is-current", li.dataset.path === path));
+  const v = $("#lib-preview"), img = $("#lib-image");
+  $("#lib-empty").hidden = true;
+  if (isVideo(path)) { img.hidden = true; showVideo(v, $("#lib-empty"), path); }
+  else { v.hidden = true; v.removeAttribute("src"); img.src = convertFileSrc(path); img.hidden = false; }
+}
+
+$("#refresh-btn").onclick = () => refreshMedia();
+$("#import-btn").onclick = async () => {
+  const picked = await dialog.open({ multiple: true, filters: [{ name: "Video", extensions: ["mp4", "mov", "m4v", "webm", "mkv"] }] });
+  if (!picked?.length) return;
+  await task("Importing", () => invoke("import_media", { paths: [].concat(picked) }));
+  refreshMedia();
+};
+$("#reveal-btn").onclick = () => current && opener.revealItemInDir(current);
+
+$$("[data-edit]").forEach((form) => (form.onsubmit = async (e) => {
+  e.preventDefault();
+  const op = form.dataset.edit;
+  const f = Object.fromEntries(new FormData(form));
+  let edit;
+  if (op === "concat") {
+    const inputs = media.map((m) => m.path).filter((p) => selected.has(p)).reverse(); // list is newest first
+    if (inputs.length < 2) return log("Tick at least two clips to join.");
+    edit = { op, inputs };
+  } else {
+    if (!current) return log("Select a clip first.");
+    edit = { op, input: current, ...f };
+    if (op === "soundtrack" || op === "subtitles") {
+      const ext = op === "soundtrack" ? ["mp3", "wav", "m4a", "aac", "flac", "ogg"] : ["srt"];
+      const file = await dialog.open({ filters: [{ name: op, extensions: ext }] });
+      if (!file) return;
+      edit[op === "soundtrack" ? "audio" : "srt"] = file;
+    }
+  }
+  quiet(task("Editing with FFmpeg", async () => {
+    const out = await invoke("edit", { edit });
+    await refreshMedia();
+    openClip(out.path);
+  }));
+}));
+
+// ---------- resources attached to the prompt ----------
+// Each: { path (inside ~/VideoStudio/attachments), name, kind, role: "asset" | "reference", note }
+let attached = store.get("resources", []);
+const saveAttached = () => store.set("resources", attached);
+const kindIcon = { image: "i-file", video: "i-screen", audio: "i-audio", document: "i-file", file: "i-file" };
+
+function renderAttached() {
+  $("#res-list").hidden = !attached.length;
+  $("#res-clear").hidden = !attached.length;
+  $("#res-list").replaceChildren(...attached.map((r, i) => {
+    const thumb = el("span", { className: "res-thumb" },
+      r.kind === "image" ? el("img", { src: convertFileSrc(r.path), alt: "" })
+      : r.kind === "video" ? el("video", { src: convertFileSrc(r.path) + "#t=1", muted: true, preload: "metadata" })
+      : svgIcon(kindIcon[r.kind] || "i-file"));
+    const note = el("input", { value: r.note || "", placeholder: r.role === "asset" ? "What it is, e.g. the product, front view" : "What to take from it, e.g. the pacing and colours", ariaLabel: "Note for " + r.name });
+    note.onchange = () => { attached[i].note = note.value; saveAttached(); };
+    const role = el("select", { ariaLabel: "How to use " + r.name },
+      el("option", { value: "asset", textContent: "Use in video" }), el("option", { value: "reference", textContent: "Reference only" }));
+    role.value = r.role;
+    role.onchange = () => { attached[i].role = role.value; saveAttached(); renderAttached(); };
+    const remove = el("button", { type: "button", className: "res-remove", ariaLabel: "Remove " + r.name }, svgIcon("i-close"));
+    remove.onclick = () => { attached.splice(i, 1); saveAttached(); renderAttached(); };
+    return el("li", {}, thumb, el("span", { className: "res-info" }, el("span", { className: "res-name", textContent: r.name }), note), role, remove);
+  }));
+}
+
+async function attach(paths) {
+  for (const p of paths) {
+    try {
+      const a = await invoke("add_attachment", { path: p });
+      // Pictures, logos and music usually go in the video; other videos are usually a style to study.
+      attached.push({ path: a.path, name: a.name, kind: a.kind, role: a.kind === "video" || a.kind === "document" ? "reference" : "asset", note: "" });
+    } catch (e) { log("Error: " + e); }
+  }
+  saveAttached();
+  renderAttached();
+}
+
+$("#res-add").onclick = async () => {
+  const picked = await dialog.open({ multiple: true, title: "Attach files to this video" });
+  if (picked) attach([].concat(picked));
+};
+$("#res-clear").onclick = () => { attached = []; saveAttached(); renderAttached(); };
+
+// Files dropped on the window while Create is open become resources.
+const onCreate = () => $("#view-create").classList.contains("is-active");
+listen("tauri://drag-enter", () => onCreate() && $("#resources").classList.add("is-drop-target"));
+listen("tauri://drag-leave", () => $("#resources").classList.remove("is-drop-target"));
+listen("tauri://drag-drop", (e) => {
+  $("#resources").classList.remove("is-drop-target");
+  if (onCreate() && e.payload?.paths?.length) attach(e.payload.paths);
+});
+
+renderAttached();
+
+// ---------- series ----------
+let seriesAll = [];
+let seriesSel = null;
+
+async function loadSeries() {
+  seriesAll = await invoke("series_list");
+  const pick = $("#series-pick");
+  const keep = pick.value || store.get("seriesPick", "");
+  pick.replaceChildren(el("option", { value: "", textContent: "One-off video" }),
+    ...seriesAll.map((s) => el("option", { value: s.slug, textContent: `${s.title} (next: Ep ${s.episodes + 1})` })));
+  pick.value = seriesAll.some((s) => s.slug === keep) ? keep : "";
+  onSeriesPick();
+  $("#series-list").replaceChildren(...(seriesAll.length ? seriesAll.map((s) => {
+    const li = statusRow(s.title, `${s.episodes} episode${s.episodes === 1 ? "" : "s"} · next is Ep ${s.episodes + 1}`);
+    li.className = "on" + (s.slug === seriesSel ? " is-current" : "");
+    li.tabIndex = 0;
+    li.onclick = () => openSeries(s.slug);
+    li.onkeydown = (e) => e.key === "Enter" && openSeries(s.slug);
+    return li;
+  }) : [statusRow("No series yet", "", "create one on the right")]));
+  if (seriesSel) openSeries(seriesSel);
+}
+
+async function openSeries(slug) {
+  seriesSel = slug;
+  $$("#series-list li").forEach((li, i) => li.classList.toggle("is-current", seriesAll[i]?.slug === slug));
+  const s = seriesAll.find((x) => x.slug === slug);
+  if (!s) return;
+  const { episodes, next } = await invoke("series_episodes", { slug });
+  $("#series-detail").hidden = false;
+  $("#series-detail-title").textContent = `${s.title}: episode log`;
+  $("#episode-list").replaceChildren(...(episodes.length ? episodes.map((e) =>
+    el("li", {}, el("span", { className: "ep-no", textContent: "Ep " + e.number }), el("span", { className: "ep-title", textContent: e.title || "Untitled" }),
+      el("span", { className: "ep-log", textContent: e.logline || "No logline recorded" })))
+    : [el("li", { className: "empty", textContent: "No episodes yet. Episode 1 sets the characters, look and recurring segments." })]));
+  replay($("#episode-list"), "cascade");
+  $("#series-next").textContent = `Make Episode ${next}`;
+}
+
+function onSeriesPick() {
+  const slug = $("#series-pick").value;
+  store.set("seriesPick", slug);
+  const s = seriesAll.find((x) => x.slug === slug);
+  $("#idea").required = !s;
+  $("#idea").placeholder = s
+    ? `What happens in episode ${s.episodes + 1} of ${s.title}? Leave it empty to let the agent continue from the open threads.`
+    : "A 60 second explainer on how black holes form, in an 80s cel anime style, with a calm voiceover and captions";
+  $("#series-note").textContent = s ? `Episode ${s.episodes + 1}. The agent gets the bible, ${s.episodes} earlier episode note${s.episodes === 1 ? "" : "s"} and the series protocol, and writes this episode's note when it finishes.` : "";
+  $("#series-note").hidden = !s;
+}
+$("#series-pick").onchange = onSeriesPick;
+
+$("#series-next").onclick = () => {
+  $("#series-pick").value = seriesSel;
+  onSeriesPick();
+  show("create");
+  $("#idea").focus();
+};
+$("#series-bible").onclick = () => {
+  const s = seriesAll.find((x) => x.slug === seriesSel);
+  if (s) opener.revealItemInDir(s.dir + "/bible.md");
+};
+$("#series-form").onsubmit = (e) => {
+  e.preventDefault();
+  const fields = Object.fromEntries(new FormData(e.target));
+  quiet(task("Creating series", async () => {
+    const s = await invoke("series_create", { new: fields });
+    e.target.reset();
+    seriesSel = s.slug;
+    await loadSeries();
+  }, "New series: " + fields.title));
+};
+
+// ---------- edit: a manual timeline of segments ----------
+// Each segment is a time range of a video file. Order on screen is the order of the export.
+let timeline = store.get("timeline", []).map((t) => ({ ...t, key: t.key || crypto.randomUUID() }));
+let sel = 0; // index of the selected timeline segment
+let playing = -1; // index playing in "Play Timeline", or -1
+const edVideo = $("#ed-video");
+const fmt = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, "0")}`;
+const baseName = (p) => p.split(/[\\/]/).pop();
+
+function saveTimeline() { store.set("timeline", timeline); }
+
+function durationOf(path) {
+  return new Promise((resolve, reject) => {
+    const v = document.createElement("video");
+    v.preload = "metadata";
+    v.onloadedmetadata = () => resolve(v.duration);
+    v.onerror = () => reject(new Error("could not read " + baseName(path)));
+    v.src = convertFileSrc(path);
+  });
+}
+
+async function addToTimeline(path) {
+  const duration = await durationOf(path);
+  timeline.push({ key: crypto.randomUUID(), input: path, start: 0, end: duration });
+  sel = timeline.length - 1;
+  saveTimeline();
+  renderTimeline();
+  cue(sel);
+}
+
+// Shows a segment in the preview, paused at its start.
+function cue(i, autoplay = false) {
+  const seg = timeline[i];
+  if (!seg) return;
+  const src = convertFileSrc(seg.input);
+  edVideo.hidden = false;
+  $("#ed-empty").hidden = true;
+  const seek = () => { edVideo.currentTime = seg.start; if (autoplay) edVideo.play(); };
+  if (edVideo.dataset.src !== src) {
+    edVideo.dataset.src = src;
+    edVideo.src = src;
+    edVideo.addEventListener("loadedmetadata", seek, { once: true });
+  } else seek();
+}
+
+edVideo.addEventListener("timeupdate", () => {
+  if (playing < 0) return;
+  const seg = timeline[playing];
+  if (!seg || edVideo.currentTime < seg.end - 0.04) return;
+  if (playing + 1 < timeline.length) { playing += 1; sel = playing; renderTimeline(); cue(playing, true); }
+  else { playing = -1; edVideo.pause(); renderTimeline(); }
+});
+edVideo.addEventListener("pause", () => { if (playing >= 0 && !edVideo.ended) { playing = -1; renderTimeline(); } });
+
+function renderTimeline() {
+  const list = $("#timeline");
+  const total = timeline.reduce((n, s) => n + (s.end - s.start), 0);
+  $("#ed-total").textContent = timeline.length ? `${timeline.length} segment${timeline.length > 1 ? "s" : ""} · ${fmt(total)}` : "";
+  if (!timeline.length) {
+    list.replaceChildren(el("li", { className: "empty-timeline", textContent: "The timeline is empty." }));
+    edVideo.hidden = true; $("#ed-empty").hidden = false; edVideo.removeAttribute("src"); delete edVideo.dataset.src;
+    return;
+  }
+  sel = Math.min(sel, timeline.length - 1);
+  // 9. Remember where each segment was, so moved ones can slide to their new place.
+  const before = new Map([...list.children].map((li) => [li.dataset.key, li.getBoundingClientRect().left]));
+  list.replaceChildren(...timeline.map((seg, i) => {
+    const li = el("li", { draggable: true, tabIndex: 0, className: [i === sel && "is-sel", i === playing && "is-playing"].filter(Boolean).join(" "),
+      ariaLabel: `${baseName(seg.input)}, ${fmt(seg.start)} to ${fmt(seg.end)}` },
+      el("span", { className: "seg-name", textContent: baseName(seg.input) }),
+      el("span", { className: "seg-time", textContent: `${fmt(seg.start)} to ${fmt(seg.end)}` }));
+    li.style.flexGrow = Math.max(seg.end - seg.start, 0.5);
+    li.onclick = () => { sel = i; playing = -1; renderTimeline(); cue(i); };
+    li.ondragstart = (e) => { e.dataTransfer.setData("text/plain", String(i)); li.classList.add("is-dragging"); };
+    li.ondragend = () => li.classList.remove("is-dragging");
+    li.ondragover = (e) => { e.preventDefault(); li.classList.add("drop-before"); };
+    li.ondragleave = () => li.classList.remove("drop-before");
+    li.ondrop = (e) => { e.preventDefault(); moveSegment(Number(e.dataTransfer.getData("text/plain")), i); };
+    li.dataset.key = seg.key;
+    return li;
+  }));
+  if (before.size) {
+    for (const li of list.children) {
+      const was = before.get(li.dataset.key);
+      if (was == null) motion(li, [{ opacity: 0, transform: "scale(0.96)" }, { opacity: 1, transform: "none" }], { duration: 220, easing: EASE_OUT });
+      else if (Math.abs(was - li.getBoundingClientRect().left) > 1)
+        motion(li, [{ transform: `translateX(${was - li.getBoundingClientRect().left}px)` }, { transform: "none" }], { duration: 280, easing: EASE_IN_OUT });
+    }
+  }
+}
+
+function moveSegment(from, to) {
+  if (from === to || from < 0 || to < 0 || from >= timeline.length || to >= timeline.length) return renderTimeline();
+  const [seg] = timeline.splice(from, 1);
+  timeline.splice(to, 0, seg);
+  sel = to;
+  saveTimeline();
+  renderTimeline();
+  $("#timeline").children[to]?.focus();
+}
+
+// Edits that need the playhead inside the selected segment of the file on screen.
+function playhead() {
+  const seg = timeline[sel];
+  if (!seg || edVideo.dataset.src !== convertFileSrc(seg.input)) return null;
+  const t = edVideo.currentTime;
+  return t > seg.start + 0.05 && t < seg.end - 0.05 ? t : null;
+}
+function split() {
+  const t = playhead();
+  if (t == null) return log("Move the playhead inside the selected segment to split it.");
+  const seg = timeline[sel];
+  timeline.splice(sel, 1, { ...seg, end: t }, { ...seg, key: crypto.randomUUID(), start: t });
+  sel += 1;
+  saveTimeline(); renderTimeline();
+}
+function setEdge(edge) {
+  const t = playhead();
+  if (t == null) return log("Move the playhead inside the selected segment first.");
+  timeline[sel][edge] = t;
+  saveTimeline(); renderTimeline();
+}
+function removeSegment() {
+  if (!timeline.length) return;
+  timeline.splice(sel, 1);
+  sel = Math.max(0, sel - 1);
+  saveTimeline(); renderTimeline();
+  if (timeline.length) cue(sel);
+}
+
+$("#ed-split").onclick = split;
+$("#ed-in").onclick = () => setEdge("start");
+$("#ed-out").onclick = () => setEdge("end");
+$("#ed-delete").onclick = removeSegment;
+$("#ed-left").onclick = () => moveSegment(sel, sel - 1);
+$("#ed-right").onclick = () => moveSegment(sel, sel + 1);
+$("#ed-play").onclick = () => { if (!timeline.length) return; playing = 0; sel = 0; renderTimeline(); cue(0, true); };
+$("#ed-clear").onclick = () => { timeline = []; saveTimeline(); renderTimeline(); };
+$("#ed-add-btn").onclick = () => $("#ed-add").value && addToTimeline($("#ed-add").value).catch((e) => log("Error: " + e.message));
+$("#to-edit-btn").onclick = () => {
+  if (!current || !isVideo(current)) return log("Select a video in the Library first.");
+  addToTimeline(current).then(() => show("edit")).catch((e) => log("Error: " + e.message));
+};
+
+$("#view-edit").addEventListener("keydown", (e) => {
+  if (e.target.matches("input, select, textarea") || e.metaKey || e.ctrlKey) return;
+  const actions = { s: split, i: () => setEdge("start"), o: () => setEdge("end"), Delete: removeSegment, Backspace: removeSegment,
+    ArrowLeft: () => moveSegment(sel, sel - 1), ArrowRight: () => moveSegment(sel, sel + 1) };
+  const act = actions[e.key] || actions[e.key.toLowerCase()];
+  if (act && !(e.target === edVideo && e.key.startsWith("Arrow"))) { e.preventDefault(); act(); }
+});
+
+$("#ed-export").onclick = () => {
+  if (!timeline.length) return log("Add something to the timeline first.");
+  const vertical = $("input[name=ed-frame]:checked").value === "vertical";
+  quiet(task("Exporting edit", async () => {
+    const out = await invoke("render_timeline", { segments: timeline.map(({ input, start, end }) => ({ input, start, end })), vertical });
+    log("Saved " + out.path);
+    await refreshMedia();
+  }, "Exporting your edit"));
+};
+
+// ---------- publish: export for a manual YouTube Studio upload ----------
+async function loadMeta() {
+  const path = $("#up-file").value;
+  if (!path) return;
+  const { meta, thumbnail } = await invoke("video_meta", { path });
+  const m = meta || {};
+  $("#up-title").value = m.title || "";
+  $("#up-desc").value = m.description || "";
+  $("#up-tags").value = (m.tags || []).join(", ");
+  $("#up-privacy").value = m.privacy || "private";
+  $("#up-kids").checked = !!m.made_for_kids;
+  $("#up-synthetic").checked = !!m.synthetic;
+  $("#up-source").textContent = meta ? "Filled in from what the agent wrote for this video. Edit anything before exporting." : "No metadata for this video yet. Fill it in, or generate a new video and the agent writes it.";
+  $("#up-thumb").hidden = !thumbnail;
+  $("#up-thumb-empty").hidden = !!thumbnail;
+  if (thumbnail) $("#up-thumb").src = convertFileSrc(thumbnail) + "?t=" + Date.now();
+  $("#up-done").hidden = true;
+}
+$("#up-file").onchange = loadMeta;
+
+let exported = "";
+const formMeta = () => ({
+  title: $("#up-title").value,
+  description: $("#up-desc").value,
+  tags: $("#up-tags").value.split(",").map((t) => t.trim()).filter(Boolean),
+  privacy: $("#up-privacy").value,
+  made_for_kids: $("#up-kids").checked,
+  synthetic: $("#up-synthetic").checked,
+});
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function showResult(text, link) {
+  $("#up-result").replaceChildren(text, ...(link ? [" ", Object.assign(el("a", { href: "#", textContent: link }), { onclick: (e) => { e.preventDefault(); opener.openUrl(link); } })] : []));
+  $("#up-reveal").hidden = !!link;
+  $("#up-done").hidden = false;
+}
+
+async function uploadWithClipForge() {
+  const id = await invoke("clipforge_send", { video: $("#up-file").value, meta: formMeta() });
+  // ClipForge writes result.json when the upload finishes; big files can take a while.
+  for (let i = 0; i < 2400; i++) {
+    const r = await invoke("clipforge_result", { id });
+    if (r?.status === "failed") throw new Error(r.message || "ClipForge could not upload it");
+    if (r?.status === "uploaded") {
+      showResult("Uploaded to YouTube:", r.url);
+      if (r.message) log("ClipForge: " + r.message);
+      if (r.message) $("#up-result").append(el("span", { className: "hint", textContent: " " + r.message }));
+      return;
+    }
+    $("#busy").textContent = r?.status === "uploading" ? "ClipForge is uploading..." : "Waiting for ClipForge to pick it up...";
+    await sleep(3000);
+  }
+  throw new Error("ClipForge has not answered in 2 hours; check it is open and connected");
+}
+
+$("#upload-form").onsubmit = async (e) => {
+  e.preventDefault();
+  $("#up-done").hidden = true;
+  if (e.submitter?.dataset.action === "clipforge") {
+    return quiet(task("Uploading with ClipForge", uploadWithClipForge, "Uploading " + ($("#up-title").value || "video")));
+  }
+  const folder = await dialog.open({ directory: true, title: "Choose where to export" });
+  if (!folder) return;
+  quiet(task("Exporting for YouTube", async () => {
+    exported = await invoke("export_for_youtube", { video: $("#up-file").value, folder, meta: formMeta() });
+    showResult("Exported to " + exported.replace(/^\/Users\/[^/]+/, "~"));
+  }, "Exporting " + ($("#up-title").value || "video")));
+};
+$("#up-reveal").onclick = () => exported && opener.revealItemInDir(exported);
+$("#open-studio").onclick = () => opener.openUrl("https://studio.youtube.com");
+
+// ---------- setup ----------
+function statusRow(name, path, missing = "not found") {
+  return el("li", { className: path ? "on" : "" }, el("span", { className: "dot" }), el("b", { textContent: name }),
+    el("span", { className: "path", textContent: path || missing }));
+}
+
+function renderSkills() {
+  $("#skills").replaceChildren(...(info.skills.length ? info.skills.map((s) => el("li", { textContent: s })) : [el("li", { textContent: "none yet" })]));
+}
+
+async function installSkills() {
+  await task("Installing video skills", async () => {
+    info.skills = await invoke("install_skills");
+    renderSkills();
+  });
+}
+$("#prompts-btn").onclick = () => opener.revealItemInDir(info.promptsDir + "/long-form.md");
+$("#skills-btn").onclick = () => quiet(installSkills());
+
+async function boot() {
+  info = await invoke("info");
+  $("#workspace").textContent = info.workspace.replace(/^\/Users\/[^/]+/, "~");
+  const found = info.clis.filter((c) => c.path);
+  const chip = $("#agent-chip");
+  chip.classList.toggle("is-ok", found.length > 0);
+  chip.lastElementChild.textContent = found.length ? found.map((c) => c.name).join(", ") + " ready" : "No coding agent found";
+  $("#clis").replaceChildren(...info.clis.map((c) => statusRow(c.name, c.path)));
+  $("#tools").replaceChildren(...info.tools.map((t) => statusRow(t.name, t.path)),
+    statusRow("ollama server", info.ollama.length ? `${info.ollama.length} models` : ""));
+  renderSkills();
+  if (info.clipforgeChannel) {
+    $("#up-clipforge").hidden = false;
+    $("#up-export").classList.remove("primary");
+    $("#up-channel").hidden = false;
+    $("#up-channel").textContent = `ClipForge uploads to ${info.clipforgeChannel} with the sign-in it already has.`;
+  } else {
+    $("#up-export").classList.add("primary");
+  }
+  $("#accounts").replaceChildren(...(info.claudeAccounts || []).map((a) => statusRow(a.name, a.email, "not signed in")));
+  $("#ollama").replaceChildren(...(info.ollama.length
+    ? info.ollama.map((m) => statusRow(m, "ollama"))
+    : [statusRow("Ollama", "")]));
+  fillProviderSelect();
+  fillPlatforms();
+  loadSeries();
+  loadJobs();
+  fillThumbnailAgents();
+  if (!info.skills.length) {
+    log("First run: fetching the free video skills into " + info.workspace);
+    quiet(installSkills());
+  }
+}
+boot().catch((e) => log("Startup error: " + e));

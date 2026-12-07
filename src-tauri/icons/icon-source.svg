@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#262a45"/>
+      <stop offset="0.55" stop-color="#11131f"/>
+      <stop offset="1" stop-color="#07080d"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.35"/>
+      <stop offset="0.4" stop-color="#ffffff" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.12"/>
+    </linearGradient>
+    <linearGradient id="glow" x1="0.1" y1="0.1" x2="0.9" y2="0.95">
+      <stop offset="0" stop-color="#3ee0ff"/>
+      <stop offset="0.3" stop-color="#2d7bff"/>
+      <stop offset="0.55" stop-color="#9b5cff"/>
+      <stop offset="0.8" stop-color="#ff5fa2"/>
+      <stop offset="1" stop-color="#ff9f43"/>
+    </linearGradient>
+    <radialGradient id="ambient" cx="0.5" cy="0.42" r="0.5">
+      <stop offset="0" stop-color="#6b5cff" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#6b5cff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.55"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="blur" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="38"/></filter>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000" flood-opacity="0.35"/></filter>
+    <clipPath id="sq"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+  </defs>
+  <g filter="url(#shadow)">
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#body)"/>
+  </g>
+  <g clip-path="url(#sq)">
+    <circle cx="512" cy="470" r="420" fill="url(#ambient)"/>
+    <circle cx="512" cy="512" r="250" fill="none" stroke="url(#glow)" stroke-width="10" opacity="0.35"/>
+    <path d="M440 352 Q412 336 412 368 V656 Q412 688 440 672 L676 532 Q704 512 676 492 Z" fill="url(#glow)" filter="url(#blur)" opacity="0.9"/>
+    <path d="M440 352 Q412 336 412 368 V656 Q412 688 440 672 L676 532 Q704 512 676 492 Z" fill="url(#glow)"/>
+    <path d="M440 352 Q412 336 412 368 V512 L690 512 Q700 504 676 492 Z" fill="url(#sheen)" opacity="0.35"/>
+  </g>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="184" fill="none" stroke="url(#rim)" stroke-width="3"/>
+</svg>

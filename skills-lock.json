@@ -1,0 +1,47 @@
+{
+  "skills": {
+    "context-compression": {
+      "commit": "9f062cad10b9d2d46c0aa4206b025be6bb5a85b1",
+      "computedHash": "b5e05ec0fc124e6623bf791c2c074e84f633b9457cd1bdfccd0241218a7c5e9c",
+      "skillPath": "skills/context-compression/SKILL.md",
+      "source": "muratcankoylan/Agent-Skills-for-Context-Engineering",
+      "sourceType": "github"
+    },
+    "context-degradation": {
+      "commit": "9f062cad10b9d2d46c0aa4206b025be6bb5a85b1",
+      "computedHash": "098c5c65d359309293e49e2c9b01e120dcbfd567964a67299cc140acb8224584",
+      "skillPath": "skills/context-degradation/SKILL.md",
+      "source": "muratcankoylan/Agent-Skills-for-Context-Engineering",
+      "sourceType": "github"
+    },
+    "context-fundamentals": {
+      "commit": "9f062cad10b9d2d46c0aa4206b025be6bb5a85b1",
+      "computedHash": "3ab2322cdb1543ba9971259d66da14a478a6ec9a8470b6cae1b27f23df7345d6",
+      "skillPath": "skills/context-fundamentals/SKILL.md",
+      "source": "muratcankoylan/Agent-Skills-for-Context-Engineering",
+      "sourceType": "github"
+    },
+    "context-optimization": {
+      "commit": "9f062cad10b9d2d46c0aa4206b025be6bb5a85b1",
+      "computedHash": "1f6d3c6d5f5da886815505ba1c8719fd8ec2dc45557553fcb10ab318b4a0b21c",
+      "skillPath": "skills/context-optimization/SKILL.md",
+      "source": "muratcankoylan/Agent-Skills-for-Context-Engineering",
+      "sourceType": "github"
+    },
+    "eas-simulator": {
+      "commit": "1223b9b2e3e2081f6728369472601990515d9c58",
+      "computedHash": "2ecbc12cdadc403a6ac30f96ef3eb4b94811bb87710d2615a98ec1f1e6752639",
+      "skillPath": "plugins/expo/skills/eas-simulator/SKILL.md",
+      "source": "expo/skills",
+      "sourceType": "github"
+    },
+    "self-managed-context": {
+      "commit": "9f062cad10b9d2d46c0aa4206b025be6bb5a85b1",
+      "computedHash": "ac12ca6abe85d603da60a4394942f87fccb8e3719230858fb47df5ac988430f8",
+      "skillPath": "skills/self-managed-context/SKILL.md",
+      "source": "muratcankoylan/Agent-Skills-for-Context-Engineering",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

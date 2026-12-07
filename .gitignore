@@ -1,0 +1,13 @@
+.codeship/
+node_modules/
+src-tauri/target/
+src-tauri/gen/
+.DS_Store
+.claude/settings.local.json
+# Impeccable working material; config, surfaces and design.json are kept
+.impeccable/review/
+.impeccable/mocks/
+.impeccable/work/
+.impeccable/questions/
+.impeccable/hook.cache.json
+.claude/skills/

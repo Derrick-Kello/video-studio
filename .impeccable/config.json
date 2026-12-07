@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "ui/index.html"
+        ],
+        "createdAt": "2026-12-07T13:54:07.559Z",
+        "reason": "agent: #lib-image is hidden and gets its src from JS when a thumbnail is selected"
+      }
+    ]
+  }
+}

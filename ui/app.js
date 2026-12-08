@@ -331,12 +331,14 @@ function thumbnailPayload() {
 
 $("#create-form").onsubmit = (e) => {
   e.preventDefault();
-  if (!$("#provider").value) return log("Pick a model first (Setup lists what was found).");
-  const idea = $("#idea").value.trim();
+  const footage = footageRequest();
+  if (footage && !footage.files.length) return log("Add your recordings first.");
+  if (!$("#provider").value && !(footage && footage.files.length)) return log("Pick a model first (Setup lists what was found).");
+  const idea = $("#idea").value.trim() || (footage ? "Edit my footage" : "");
   quiet(task("Generating", async () => {
     const out = await invoke("generate", {
       req: { provider: providerPayload(), idea: $("#idea").value, platforms: selectedPlatforms(), thumbnail: thumbnailPayload(), series: $("#series-pick").value || null,
-        resources: attached.map(({ path, role, note }) => ({ path, role, note: note || "" })) },
+        resources: attached.map(({ path, role, note }) => ({ path, role, note: note || "" })), footage },
     });
     log("Saved " + out.path);
     for (const v of out.variants) log(`Fitted for ${v.platforms.join(", ")}: ${v.path}`);
@@ -542,10 +544,96 @@ listen("tauri://drag-enter", () => onCreate() && $("#resources").classList.add("
 listen("tauri://drag-leave", () => $("#resources").classList.remove("is-drop-target"));
 listen("tauri://drag-drop", (e) => {
   $("#resources").classList.remove("is-drop-target");
-  if (onCreate() && e.payload?.paths?.length) attach(e.payload.paths);
+  const paths = e.payload?.paths || [];
+  if (!onCreate() || !paths.length) return;
+  if (createMode() === "footage") {
+    addFootage(paths.filter(isVideoFile));
+    if (paths.some((p) => !isVideoFile(p))) attach(paths.filter((p) => !isVideoFile(p)));
+  } else attach(paths);
 });
 
 renderAttached();
+
+// ---------- edit my footage: the creator's own recordings ----------
+let footageFiles = store.get("footage", []); // { path (inside ~/VideoStudio/attachments), name }
+const createMode = () => $("input[name=create-mode]:checked").value;
+const isVideoFile = (p) => /\.(mp4|mov|m4v|webm|mkv|avi)$/i.test(p);
+
+function footageRequest() {
+  if (createMode() !== "footage") return null;
+  return {
+    files: footageFiles.map((f) => f.path),
+    cut_pauses: $("#ft-cut").checked,
+    tight: $("#ft-tight").value === "tight",
+    captions: $("#ft-captions").checked,
+    graphics: $("#ft-graphics").checked,
+    sound: $("#ft-sound").checked,
+    notes: $("#idea").value,
+  };
+}
+
+function updateFootageNote() {
+  $("#ft-tight-row").hidden = !$("#ft-cut").checked;
+  const f = footageRequest();
+  if (!f) return;
+  const extras = [f.captions && "captions", f.graphics && "motion graphics", f.sound && "music and sound effects"].filter(Boolean);
+  $("#ft-note").textContent = extras.length || f.notes.trim()
+    ? `FFmpeg cuts the pauses first, then the agent adds ${extras.join(", ") || "what your notes ask for"} on top of your tightened clips.`
+    : "Only cutting pauses runs on FFmpeg alone: fast, and no AI usage.";
+}
+
+function renderFootage() {
+  store.set("footage", footageFiles);
+  $("#ft-list").hidden = !footageFiles.length;
+  $("#ft-clear").hidden = !footageFiles.length;
+  $("#ft-list").replaceChildren(...footageFiles.map((f, i) => {
+    const remove = el("button", { type: "button", className: "res-remove", ariaLabel: "Remove " + f.name }, svgIcon("i-close"));
+    remove.onclick = () => { footageFiles.splice(i, 1); renderFootage(); };
+    return el("li", { className: "footage-row" },
+      el("span", { className: "res-thumb" }, el("video", { src: convertFileSrc(f.path) + "#t=1", muted: true, preload: "metadata" })),
+      el("span", { className: "res-info" }, el("span", { className: "res-name", textContent: `${i + 1}. ${f.name}` })),
+      el("span"), remove);
+  }));
+}
+
+async function addFootage(paths) {
+  for (const p of paths) {
+    try {
+      const a = await invoke("add_attachment", { path: p });
+      footageFiles.push({ path: a.path, name: a.name });
+    } catch (e) { log("Error: " + e); }
+  }
+  renderFootage();
+}
+
+function onModeChange() {
+  const footage = createMode() === "footage";
+  store.set("createMode", createMode());
+  $("#footage").hidden = !footage;
+  $("#idea-label").textContent = footage ? "Notes for the editor" : "Idea";
+  $("#idea").required = !footage && !$("#series-pick").value;
+  $("#idea").placeholder = footage
+    ? "Optional. For example: keep the intro, cut the second take of the price part, punch in on the jokes."
+    : "A 60 second explainer on how black holes form, in an 80s cel anime style, with a calm voiceover and captions";
+  $("#create-form button.primary.large").textContent = footage ? "Edit Footage" : "Generate Video";
+  $("#h-create").textContent = footage ? "Edit Footage" : "New Video";
+  $("#h-create").nextElementSibling.textContent = footage
+    ? "Add your raw recordings. The studio cuts the pauses, and your model adds captions, graphics and sound if you ask."
+    : "Describe it. Your model writes the animation and renders an MP4.";
+  updateFootageNote();
+}
+
+$$("input[name=create-mode]").forEach((r) => (r.onchange = onModeChange));
+for (const id of ["#ft-cut", "#ft-tight", "#ft-captions", "#ft-graphics", "#ft-sound"]) $(id).onchange = updateFootageNote;
+$("#idea").addEventListener("input", updateFootageNote);
+$("#ft-add").onclick = async () => {
+  const picked = await dialog.open({ multiple: true, title: "Add your recordings", filters: [{ name: "Video", extensions: ["mp4", "mov", "m4v", "webm", "mkv", "avi"] }] });
+  if (picked) addFootage([].concat(picked));
+};
+$("#ft-clear").onclick = () => { footageFiles = []; renderFootage(); };
+$$("input[name=create-mode]").forEach((r) => (r.checked = r.value === store.get("createMode", "new")));
+renderFootage();
+onModeChange();
 
 // ---------- series ----------
 let seriesAll = [];
@@ -590,7 +678,7 @@ function onSeriesPick() {
   const slug = $("#series-pick").value;
   store.set("seriesPick", slug);
   const s = seriesAll.find((x) => x.slug === slug);
-  $("#idea").required = !s;
+  $("#idea").required = !s && createMode() !== "footage";
   $("#idea").placeholder = s
     ? `What happens in episode ${s.episodes + 1} of ${s.title}? Leave it empty to let the agent continue from the open threads.`
     : "A 60 second explainer on how black holes form, in an 80s cel anime style, with a calm voiceover and captions";
@@ -859,8 +947,20 @@ function statusRow(name, path, missing = "not found") {
     el("span", { className: "path", textContent: path || missing }));
 }
 
-function renderSkills() {
-  $("#skills").replaceChildren(...(info.skills.length ? info.skills.map((s) => el("li", { textContent: s })) : [el("li", { textContent: "none yet" })]));
+async function renderSkills() {
+  const all = await invoke("skills_all").catch(() => []);
+  $("#skills").replaceChildren(...(all.length ? all.map((k) => {
+    const sw = el("input", { type: "checkbox", className: "switch", checked: k.on, ariaLabel: (k.on ? "Switch off " : "Switch on ") + k.name });
+    sw.onchange = async () => { await invoke("skill_toggle", { name: k.name, on: sw.checked }).catch((e) => log("Error: " + e)); renderSkills(); };
+    const row = el("li", { className: k.on ? "" : "off" }, sw,
+      el("span", { className: "skill-name" }, el("b", { textContent: k.name, title: k.name }), ...(k.mine ? [el("small", { textContent: "yours · " + k.mine.split("/").slice(-2).join("/"), title: k.mine })] : [])));
+    if (k.mine) {
+      const rm = el("button", { type: "button", className: "res-remove", ariaLabel: "Remove " + k.name }, svgIcon("i-close"));
+      rm.onclick = async () => { await invoke("skill_remove", { name: k.name }).catch((e) => log("Error: " + e)); renderSkills(); };
+      row.append(rm);
+    }
+    return row;
+  }) : [el("li", { textContent: "No skills yet. Press Install or Update All." })]));
 }
 
 async function installSkills() {
@@ -869,6 +969,16 @@ async function installSkills() {
     renderSkills();
   });
 }
+$("#skill-add-github").onclick = () => {
+  const repo = $("#skill-repo").value.trim();
+  if (!repo) return log("Enter a GitHub repo, like owner/name.");
+  quiet(task("Adding skills", async () => { await invoke("skill_add_github", { repo }); $("#skill-repo").value = ""; renderSkills(); }, "Adding " + repo));
+};
+$("#skill-add-form").onsubmit = (e) => { e.preventDefault(); $("#skill-add-github").click(); };
+$("#skill-add-folder").onclick = async () => {
+  const path = await dialog.open({ directory: true, title: "Choose a skill folder (or a folder of skills)" });
+  if (path) quiet(task("Adding skills", async () => { await invoke("skill_add_folder", { path }); renderSkills(); }, "Adding your skills"));
+};
 $("#prompts-btn").onclick = () => opener.revealItemInDir(info.promptsDir + "/long-form.md");
 $("#skills-btn").onclick = () => quiet(installSkills());
 

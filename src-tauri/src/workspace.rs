@@ -17,6 +17,7 @@ const TEMPLATE: &[(&str, &str)] = &[
     ("prompts/short-form.md", include_str!("../../studio-template/prompts/short-form.md")),
     ("prompts/thumbnail.md", include_str!("../../studio-template/prompts/thumbnail.md")),
     ("prompts/series.md", include_str!("../../studio-template/prompts/series.md")),
+    ("prompts/footage-edit.md", include_str!("../../studio-template/prompts/footage-edit.md")),
 ];
 
 /// A prompt template ("long-form", "short-form", "thumbnail"). The user's edited copy in
@@ -196,44 +197,255 @@ fn skill_name(repo: &str, sub: &str) -> String {
 }
 
 /// Clones or updates each skill repo into .cache and copies its skill folders into .claude/skills.
-pub async fn install_skills(app: &AppHandle) -> Result<Vec<String>, String> {
+/// Clones a GitHub repo into the skill cache, or updates the copy already there. Returns its folder.
+async fn fetch_repo(app: &AppHandle, repo: &str) -> Result<PathBuf, String> {
     let git = proc::which("git").ok_or("git is not installed")?;
     let cache = root().join(".cache").join("skill-repos");
     fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
-    // Some repos keep sample media in Git LFS; skills only need the text and scripts.
-    let lfs_off = [("GIT_LFS_SKIP_SMUDGE", "1")];
+    let dir = cache.join(repo.replace('/', "__"));
+    // Some repos keep sample media in Git LFS; skills only need the text and scripts. Bypass the LFS
+    // filter entirely too: a broken git-lfs install otherwise aborts the checkout.
+    let mut args: Vec<String> = ["-c", "filter.lfs.process=", "-c", "filter.lfs.smudge=", "-c", "filter.lfs.required=false"]
+        .map(String::from)
+        .to_vec();
+    if dir.join(".git").exists() {
+        args.extend(["-C".into(), dir.to_string_lossy().into(), "pull".into(), "--ff-only".into(), "-q".into()]);
+    } else {
+        let url = format!("https://github.com/{repo}");
+        args.extend(["clone".into(), "-q".into(), "--depth".into(), "1".into(), url, dir.to_string_lossy().into()]);
+    }
+    proc::run(app, &git, &args, &cache, &[("GIT_LFS_SKIP_SMUDGE", "1")]).await?;
+    Ok(dir)
+}
+
+/// Copies one skill folder in, keeping it switched off if the user switched it off.
+fn put_skill(from: &Path, name: &str) -> Result<(), String> {
+    let to = if disabled_dir().join(name).exists() { disabled_dir().join(name) } else { skills_dir().join(name) };
+    let _ = fs::remove_dir_all(&to);
+    copy_dir(from, &to).map_err(|e| format!("copy {name}: {e}"))
+}
+
+pub async fn install_skills(app: &AppHandle) -> Result<Vec<String>, String> {
     let mut failed = vec![];
     for (repo, subs) in SKILL_SOURCES {
-        let dir = cache.join(repo.replace('/', "__"));
-        // Also bypass the LFS filter entirely: a broken git-lfs install otherwise aborts the checkout.
-        let mut args: Vec<String> = ["-c", "filter.lfs.process=", "-c", "filter.lfs.smudge=", "-c", "filter.lfs.required=false"]
-            .map(String::from)
-            .to_vec();
-        if dir.join(".git").exists() {
-            args.extend(["-C".into(), dir.to_string_lossy().into(), "pull".into(), "--ff-only".into(), "-q".into()]);
-        } else {
-            let url = format!("https://github.com/{repo}");
-            args.extend(["clone".into(), "-q".into(), "--depth".into(), "1".into(), url, dir.to_string_lossy().into()]);
-        }
-        if let Err(e) = proc::run(app, &git, &args, &cache, &lfs_off).await {
-            proc::log(app, format!("skipped {repo}: {e}"));
-            failed.push(*repo);
-            continue;
-        }
+        let dir = match fetch_repo(app, repo).await {
+            Ok(d) => d,
+            Err(e) => {
+                proc::log(app, format!("skipped {repo}: {e}"));
+                failed.push(repo.to_string());
+                continue;
+            }
+        };
         for sub in subs.iter().flat_map(|s| expand(&dir, s)) {
-            let to = skills_dir().join(skill_name(repo, &sub));
-            let _ = fs::remove_dir_all(&to);
-            copy_dir(&dir.join(&sub), &to).map_err(|e| format!("copy {repo}/{sub}: {e}"))?;
+            put_skill(&dir.join(&sub), &skill_name(repo, &sub))?;
             proc::log(app, format!("installed skill {}", skill_name(repo, &sub)));
         }
         if *repo == "Leonxlnx/earshot" {
             install_earshot(app, &dir).await;
         }
     }
+    // The user's own skills: GitHub ones are updated, folder ones copied again from where they live.
+    for src in my_sources() {
+        let base = if src.kind == "github" {
+            match fetch_repo(app, &src.source).await {
+                Ok(d) => d,
+                Err(e) => {
+                    proc::log(app, format!("skipped your skill source {}: {e}", src.source));
+                    failed.push(src.source.clone());
+                    continue;
+                }
+            }
+        } else {
+            PathBuf::from(&src.source)
+        };
+        for (rel, name) in skill_folders(&base, src.sub.as_deref()) {
+            if src.names.contains(&name) {
+                put_skill(&base.join(&rel), &name)?;
+                proc::log(app, format!("updated your skill {name}"));
+            }
+        }
+    }
     if !failed.is_empty() {
         return Err(format!("could not fetch: {}", failed.join(", ")));
     }
     Ok(installed_skills())
+}
+
+// ---------- the user's own skills ----------
+
+pub fn disabled_dir() -> PathBuf {
+    root().join(".claude").join("skills-off")
+}
+
+/// Where a skill the user added came from, so updates can fetch it again.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+pub struct MySource {
+    /// "github" or "folder"
+    pub kind: String,
+    /// "owner/repo" or an absolute folder path
+    pub source: String,
+    pub sub: Option<String>,
+    pub names: Vec<String>,
+}
+
+fn my_sources_path() -> PathBuf {
+    root().join("my-skills.json")
+}
+
+pub fn my_sources() -> Vec<MySource> {
+    fs::read_to_string(my_sources_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn save_my_sources(v: &[MySource]) -> Result<(), String> {
+    fs::write(my_sources_path(), serde_json::to_string_pretty(v).unwrap()).map_err(|e| e.to_string())
+}
+
+/// "owner/repo", "https://github.com/owner/repo(.git)" or ".../tree/<branch>/<folder>" -> (owner/repo, folder).
+pub fn parse_repo(input: &str) -> Option<(String, Option<String>)> {
+    let s = input.trim().trim_end_matches('/');
+    let s = s.strip_prefix("https://").or_else(|| s.strip_prefix("http://")).unwrap_or(s);
+    let s = s.strip_prefix("www.").unwrap_or(s);
+    let s = s.strip_prefix("github.com/").unwrap_or(s);
+    let mut parts = s.split('/');
+    let owner = parts.next()?;
+    let repo = parts.next()?.trim_end_matches(".git");
+    let ok = |p: &str| !p.is_empty() && p != "." && p != ".." && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    if !ok(owner) || !ok(repo) {
+        return None;
+    }
+    let rest: Vec<&str> = parts.collect();
+    let sub = match rest.as_slice() {
+        ["tree" | "blob", _branch, folder @ ..] if !folder.is_empty() => Some(folder.join("/").trim_end_matches("/SKILL.md").to_string()),
+        [] => None,
+        _ => return None,
+    };
+    if sub.as_deref().is_some_and(|f| f.split('/').any(|p| p == "..")) {
+        return None;
+    }
+    Some((format!("{owner}/{repo}"), sub))
+}
+
+/// Skill folders under `base` (or under `base/sub`): (path relative to base, skill name). Looks four levels deep.
+pub fn skill_folders(base: &Path, sub: Option<&str>) -> Vec<(String, String)> {
+    fn walk(base: &Path, dir: &Path, depth: u32, out: &mut Vec<(String, String)>) {
+        if dir.join("SKILL.md").is_file() {
+            let rel = dir.strip_prefix(base).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            out.push((if rel.is_empty() { ".".into() } else { rel }, name));
+            return;
+        }
+        if depth == 0 {
+            return;
+        }
+        let mut kids: Vec<PathBuf> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        kids.sort();
+        for k in kids {
+            let n = k.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if n == "node_modules" || n == ".git" || (n.starts_with('.') && n != ".claude" && n != ".agents") {
+                continue;
+            }
+            walk(base, &k, depth - 1, out);
+        }
+    }
+    let start = sub.map(|s| base.join(s)).unwrap_or_else(|| base.to_path_buf());
+    let mut out = vec![];
+    walk(base, &start, 4, &mut out);
+    out
+}
+
+/// Copies the skills found under `base` in and records where they came from.
+fn adopt(base: &Path, kind: &str, source: &str, sub: Option<String>) -> Result<Vec<String>, String> {
+    let found = skill_folders(base, sub.as_deref());
+    if found.is_empty() {
+        return Err("no SKILL.md found there".into());
+    }
+    let mut sources = my_sources();
+    let theirs: Vec<String> = sources.iter().filter(|s| s.source != source).flat_map(|s| s.names.clone()).collect();
+    let mut names = vec![];
+    for (rel, name) in &found {
+        let exists = skills_dir().join(name).exists() || disabled_dir().join(name).exists();
+        let mine = sources.iter().any(|s| s.source == source && s.names.contains(name));
+        if exists && !mine || theirs.contains(name) {
+            return Err(format!("a skill called {name} is already installed"));
+        }
+        put_skill(&base.join(rel), name)?;
+        names.push(name.clone());
+    }
+    sources.retain(|s| s.source != source);
+    sources.push(MySource { kind: kind.into(), source: source.into(), sub, names: names.clone() });
+    save_my_sources(&sources)?;
+    Ok(names)
+}
+
+pub fn add_folder(path: &Path) -> Result<Vec<String>, String> {
+    if !path.is_dir() {
+        return Err(format!("{} is not a folder", path.display()));
+    }
+    adopt(path, "folder", &path.to_string_lossy(), None)
+}
+
+pub async fn add_github(app: &AppHandle, input: &str) -> Result<Vec<String>, String> {
+    let (repo, sub) = parse_repo(input).ok_or("enter a GitHub repo like owner/name or its URL")?;
+    let dir = fetch_repo(app, &repo).await?;
+    adopt(&dir, "github", &repo, sub)
+}
+
+/// Skill names may only name a folder directly inside the skills folders.
+fn plain_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+        return Err("bad skill name".into());
+    }
+    Ok(())
+}
+
+/// Switches a skill on or off. Off moves it out of .claude/skills, so no agent sees it.
+pub fn set_enabled(name: &str, on: bool) -> Result<(), String> {
+    plain_name(name)?;
+    let (from, to) = if on { (disabled_dir(), skills_dir()) } else { (skills_dir(), disabled_dir()) };
+    if !from.join(name).exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(&to).map_err(|e| e.to_string())?;
+    fs::rename(from.join(name), to.join(name)).map_err(|e| e.to_string())
+}
+
+/// Removes a skill the user added (only those; built-in skills can be switched off instead).
+pub fn remove_mine(name: &str) -> Result<(), String> {
+    plain_name(name)?;
+    let mut sources = my_sources();
+    if !sources.iter().any(|s| s.names.iter().any(|n| n == name)) {
+        return Err("only skills you added can be removed; switch built-in ones off instead".into());
+    }
+    for dir in [skills_dir(), disabled_dir()] {
+        let _ = fs::remove_dir_all(dir.join(name));
+    }
+    for s in &mut sources {
+        s.names.retain(|n| n != name);
+    }
+    sources.retain(|s| !s.names.is_empty());
+    save_my_sources(&sources)
+}
+
+#[derive(serde::Serialize)]
+pub struct SkillInfo {
+    pub name: String,
+    pub on: bool,
+    /// Where a skill the user added came from; None for built-in skills.
+    pub mine: Option<String>,
+}
+
+pub fn all_skills() -> Vec<SkillInfo> {
+    let sources = my_sources();
+    let mut v: Vec<SkillInfo> = [(skills_dir(), true), (disabled_dir(), false)]
+        .iter()
+        .flat_map(|(dir, on)| {
+            let on = *on;
+            fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.path().join("SKILL.md").is_file()).map(move |e| (e.file_name().to_string_lossy().into_owned(), on))
+        })
+        .map(|(name, on)| SkillInfo { mine: sources.iter().find(|s| s.names.contains(&name)).map(|s| s.source.clone()), name, on })
+        .collect();
+    v.sort_by(|a, b| a.name.cmp(&b.name));
+    v
 }
 
 /// earshot's skills call the `earshot` command, so install it into a private venv (CPU only, no model download).
@@ -320,6 +532,35 @@ mod tests {
         assert_eq!(describe("---\ndescription: |\n  Line one\n\n  line two\n---"), "Line one line two");
         assert_eq!(describe("---\ndescription: 给一个主题。Turn any topic into a video.\n---"), "Turn any topic into a video.");
         assert!(describe(&format!("---\ndescription: {}\n---", "a".repeat(300))).ends_with("..."));
+    }
+
+    #[test]
+    fn parses_github_repo_links() {
+        assert_eq!(parse_repo("AgriciDaniel/claude-shorts"), Some(("AgriciDaniel/claude-shorts".into(), None)));
+        assert_eq!(parse_repo("https://github.com/heygen-com/hyperframes.git/"), Some(("heygen-com/hyperframes".into(), None)));
+        assert_eq!(parse_repo("github.com/Clipwing/skills/tree/main/skills/real-sfx"), Some(("Clipwing/skills".into(), Some("skills/real-sfx".into()))));
+        assert_eq!(parse_repo("https://github.com/a/b/blob/main/x/SKILL.md"), Some(("a/b".into(), Some("x".into()))));
+        assert_eq!(parse_repo("not a repo"), None);
+        assert_eq!(parse_repo("a/b/tree/main/../../etc"), None);
+        assert_eq!(parse_repo("../x"), None);
+    }
+
+    #[test]
+    fn finds_every_skill_folder() {
+        let dir = std::env::temp_dir().join(format!("vs-find-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for p in ["skills/a", "skills/b/inner", "node_modules/x", ".claude/skills/c"] {
+            fs::create_dir_all(dir.join(p)).unwrap();
+        }
+        for p in ["skills/a", "skills/b/inner", "node_modules/x", ".claude/skills/c"] {
+            fs::write(dir.join(p).join("SKILL.md"), "x").unwrap();
+        }
+        let names: Vec<String> = skill_folders(&dir, None).into_iter().map(|(_, n)| n).collect();
+        assert_eq!(names, ["c", "a", "inner"]);
+        assert_eq!(skill_folders(&dir, Some("skills/a")), [("skills/a".to_string(), "a".to_string())]);
+        fs::write(dir.join("SKILL.md"), "root").unwrap();
+        assert_eq!(skill_folders(&dir, None)[0].0, ".");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -2,6 +2,7 @@ mod agent_log;
 mod clipforge;
 mod export;
 mod ffmpeg;
+mod footage;
 mod proc;
 mod jobs;
 mod providers;
@@ -69,6 +70,35 @@ async fn agent_models(id: String) -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
+fn skills_all() -> Vec<workspace::SkillInfo> {
+    workspace::all_skills()
+}
+
+#[tauri::command]
+fn skill_toggle(name: String, on: bool) -> Result<(), String> {
+    workspace::set_enabled(&name, on)
+}
+
+#[tauri::command]
+fn skill_remove(name: String) -> Result<(), String> {
+    workspace::remove_mine(&name)
+}
+
+#[tauri::command]
+async fn skill_add_github(app: AppHandle, repo: String) -> Result<Vec<String>, String> {
+    let names = workspace::add_github(&app, &repo).await?;
+    proc::log(&app, format!("added your skill{}: {}", if names.len() == 1 { "" } else { "s" }, names.join(", ")));
+    Ok(names)
+}
+
+#[tauri::command]
+fn skill_add_folder(app: AppHandle, path: String) -> Result<Vec<String>, String> {
+    let names = workspace::add_folder(std::path::Path::new(&path))?;
+    proc::log(&app, format!("added your skill{}: {}", if names.len() == 1 { "" } else { "s" }, names.join(", ")));
+    Ok(names)
+}
+
+#[tauri::command]
 async fn install_skills(app: AppHandle) -> Result<Vec<String>, String> {
     workspace::install_skills(&app).await
 }
@@ -96,6 +126,9 @@ struct GenerateRequest {
     /// Files to use in the video or study as references.
     #[serde(default)]
     resources: Vec<resources::Resource>,
+    /// The creator's own recordings to edit, instead of making a video from scratch.
+    #[serde(default)]
+    footage: Option<footage::FootageEdit>,
 }
 
 #[derive(Serialize)]
@@ -187,7 +220,9 @@ async fn generate(app: AppHandle, req: GenerateRequest) -> Result<GenerateResult
         }
         None => None,
     };
+    let footage = req.footage.clone().filter(|f| !f.files.is_empty());
     let idea = match (req.idea.trim(), &episode) {
+        ("", None) if footage.is_some() => "Edit the creator's footage into a finished video.".to_string(),
         ("", None) => return Err("describe the video first".into()),
         ("", Some(_)) => "Make the next episode: follow the bible's pattern and pick up the open threads.".to_string(),
         (idea, _) => idea.to_string(),
@@ -201,7 +236,31 @@ async fn generate(app: AppHandle, req: GenerateRequest) -> Result<GenerateResult
     if let Some((slug, n, _)) = &episode {
         proc::log(&app, format!("episode {n} of {slug}: the agent gets the bible, {} earlier episode notes and the series protocol", n - 1));
     }
+    let (w, h) = if plan.vertical_master { (1080, 1920) } else { (1920, 1080) };
+    let out_abs = workspace::root().join(&out_rel);
+    // Footage: cut the pauses with FFmpeg first. When that is all that was asked, it is the whole job.
+    let mut footage_brief = String::new();
+    if let Some(f) = &footage {
+        if f.cut_only() {
+            let mut segments = vec![];
+            for file in &f.files {
+                segments.extend(speech_segments(&app, file, f.cut_pauses, f.tight).await?.0);
+            }
+            let ffprobe = tool("ffprobe")?;
+            let out2 = out_abs.clone();
+            let args = blocking(move || timeline::args(&segments, w, h, &out2, |p| timeline::probe_has_audio(&ffprobe, p))).await?;
+            proc::run(&app, &tool("ffmpeg")?, &args, &workspace::root(), &[]).await?;
+            proc::log(&app, "footage joined with its pauses cut; no agent was needed");
+        } else {
+            footage_brief = prepare_footage(&app, f, &id, w, h).await?;
+        }
+    }
     let template = workspace::prompt(if plan.vertical_master { "short-form" } else { "long-form" });
+    let template = match &footage {
+        Some(_) => format!("{}\n\n{template}", workspace::prompt("footage-edit")),
+        None => template,
+    };
+    let resources_brief = format!("{footage_brief}{resources_brief}");
     let thumbnail_rules = workspace::prompt("thumbnail");
     let wants_thumbnail = !plan.vertical_master; // Shorts, TikTok and Reels pick a frame themselves
     let brief = providers::agent_brief(&providers::Brief {
@@ -235,7 +294,70 @@ async fn generate(app: AppHandle, req: GenerateRequest) -> Result<GenerateResult
         attempts: vec![],
     };
     jobs::save(&workspace::root(), &job)?;
-    run_job(&app, &mut job, &req.provider, false).await
+    // A video that already exists (footage that only needed its pauses cut) goes straight to the finishing steps.
+    let skip_agent = out_abs.exists();
+    run_job(&app, &mut job, &req.provider, skip_agent).await
+}
+
+/// The parts of one recording to keep: speech only when cutting pauses, else all of it. Also returns its length.
+async fn speech_segments(app: &AppHandle, file: &str, cut_pauses: bool, tight: bool) -> Result<(Vec<timeline::Segment>, f64), String> {
+    let ffprobe = tool("ffprobe")?;
+    let ffmpeg = tool("ffmpeg")?;
+    let path = file.to_string();
+    let (duration, stderr) = blocking(move || {
+        let out = std::process::Command::new(&ffprobe).args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", &path]).output().map_err(|e| e.to_string())?;
+        let duration: f64 = String::from_utf8_lossy(&out.stdout).trim().parse().map_err(|_| format!("could not read the length of {path}"))?;
+        let stderr = if cut_pauses {
+            let det = std::process::Command::new(&ffmpeg).args(footage::detect_args(&path, tight)).output().map_err(|e| e.to_string())?;
+            String::from_utf8_lossy(&det.stderr).into_owned()
+        } else {
+            String::new()
+        };
+        Ok((duration, stderr))
+    })
+    .await?;
+    let ranges = if cut_pauses {
+        let (_, _, pad) = footage::settings(tight);
+        footage::keep_ranges(duration, &footage::parse_silences(&stderr, duration), pad)
+    } else {
+        vec![(0.0, duration)]
+    };
+    let kept: f64 = ranges.iter().map(|(a, b)| b - a).sum();
+    let name = std::path::Path::new(file).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if cut_pauses {
+        proc::log(app, format!("{name}: {} pauses cut, {:.0}s down to {:.0}s", ranges.len().saturating_sub(1), duration, kept));
+    }
+    Ok((ranges.into_iter().map(|(start, end)| timeline::Segment { input: file.to_string(), start, end }).collect(), kept))
+}
+
+/// Tightens each recording into the studio and returns the brief section that hands them to the agent.
+async fn prepare_footage(app: &AppHandle, f: &footage::FootageEdit, job: &str, w: u32, h: u32) -> Result<String, String> {
+    let root = workspace::root();
+    let rel_dir = format!("public/resources/{job}");
+    std::fs::create_dir_all(root.join(&rel_dir)).map_err(|e| e.to_string())?;
+    let mut lines = vec![];
+    for (i, file) in f.files.iter().enumerate() {
+        let (segments, kept) = speech_segments(app, file, f.cut_pauses, f.tight).await?;
+        let rel = format!("{rel_dir}/footage-{:02}.mp4", i + 1);
+        let ffprobe = tool("ffprobe")?;
+        let out = root.join(&rel);
+        let args = blocking(move || timeline::args(&segments, w, h, &out, |p| timeline::probe_has_audio(&ffprobe, p))).await?;
+        proc::run(app, &tool("ffmpeg")?, &args, &root, &[]).await?;
+        let cut = if f.cut_pauses { ", pauses already cut" } else { "" };
+        lines.push(format!("- {rel} ({kept:.0}s{cut}). In Remotion: <OffthreadVideo src={{staticFile(\"{}\")}} />", rel.trim_start_matches("public/")));
+    }
+    let asked: Vec<&str> = [(f.captions, "captions"), (f.graphics, "motion graphics"), (f.sound, "music and sound effects")]
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, what)| *what)
+        .collect();
+    let notes = if f.notes.trim().is_empty() { String::new() } else { format!("The creator's notes: \"{}\".\n", f.notes.trim()) };
+    Ok(format!(
+        "The creator's footage, in order (play it in this order unless the notes say otherwise):\n{}\n\
+         Add to it: {}.\n{notes}\n",
+        lines.join("\n"),
+        if asked.is_empty() { "nothing beyond the notes".to_string() } else { asked.join(", ") },
+    ))
 }
 
 /// Runs (or continues) a job with a provider, then the finishing steps. Records every outcome on the job,
@@ -636,6 +758,11 @@ pub fn run() {
             info,
             agent_models,
             install_skills,
+            skills_all,
+            skill_toggle,
+            skill_remove,
+            skill_add_github,
+            skill_add_folder,
             generate,
             render,
             open_studio,

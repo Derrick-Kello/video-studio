@@ -90,6 +90,10 @@
         </header>
         <div class="grid">
           <form class="span-5 form" id="create-form">
+            <div class="segmented create-mode" role="radiogroup" aria-label="What to make">
+              <label><input type="radio" name="create-mode" value="new" checked />New Video</label>
+              <label><input type="radio" name="create-mode" value="footage" />Edit My Footage</label>
+            </div>
             <div class="unfinished" id="unfinished" hidden>
               <h2>Unfinished</h2>
               <ul class="group jobs-list" id="jobs-list"></ul>
@@ -132,7 +136,26 @@
               </label>
             </div>
 
-            <label class="stacked">Idea
+            <div class="footage" id="footage" hidden>
+              <div class="resources-head">
+                <span>Your Recordings</span>
+                <span class="actions"><button type="button" class="plain small" id="ft-clear" hidden>Clear</button><button type="button" class="small" id="ft-add">Add Recordings</button></span>
+              </div>
+              <ul class="group res-list" id="ft-list" hidden></ul>
+              <p class="hint pad" id="ft-hint">Add or drop your raw clips in the order they should play. They are copied into the studio; your originals stay untouched.</p>
+              <div class="group">
+                <label class="row check"><span>Cut pauses and silences</span><input type="checkbox" class="switch" id="ft-cut" checked /></label>
+                <label class="row" id="ft-tight-row">Pace
+                  <select id="ft-tight"><option value="natural">Natural, keeps a breath</option><option value="tight">Tight, every pause gone</option></select>
+                </label>
+                <label class="row check"><span>Captions</span><input type="checkbox" class="switch" id="ft-captions" /></label>
+                <label class="row check"><span>Motion graphics</span><input type="checkbox" class="switch" id="ft-graphics" /></label>
+                <label class="row check"><span>Music and sound effects</span><input type="checkbox" class="switch" id="ft-sound" /></label>
+              </div>
+              <p class="hint pad" id="ft-note">Only cutting pauses runs on FFmpeg alone: fast, and no AI usage.</p>
+            </div>
+
+            <label class="stacked"><span id="idea-label">Idea</span>
               <textarea id="idea" rows="6" required placeholder="A 60 second explainer on how black holes form, in an 80s cel anime style, with a calm voiceover and captions"></textarea>
             </label>
             <div class="resources" id="resources">
@@ -365,13 +388,22 @@
           <div class="span-12 form"><h2>Local Models</h2><ul class="group status" id="ollama"></ul>
             <p class="hint pad">Models served by Ollama on this Mac, no API key. They write one Remotion scene that the studio renders; use a coding agent for the full skill set.</p></div>
           <div class="span-12 form"><h2>Prompt Templates</h2>
-            <p class="hint pad">The first instructions every agent gets: long-form.md for 16:9 YouTube videos, short-form.md for Shorts, TikTok and Reels, and thumbnail.md for thumbnails. Edit them in any text editor; the next video uses your version.</p>
+            <p class="hint pad">The first instructions every agent gets: long-form.md for 16:9 YouTube videos, short-form.md for Shorts, TikTok and Reels, footage-edit.md for editing your own recordings, series.md for series episodes, and thumbnail.md for thumbnails. Edit them in any text editor; the next video uses your version.</p>
             <div class="actions"><button type="button" id="prompts-btn">Show Templates in Finder</button></div>
           </div>
-          <div class="span-12 form"><h2>Video Skills</h2>
-            <p class="hint pad">Free skills from GitHub, copied into the studio's .claude/skills. Codex reads them through .agents/skills. No MCP servers.</p>
-            <ul class="chips" id="skills"></ul>
-            <div class="actions"><button id="skills-btn" data-busy>Install or Update Skills</button></div>
+          <div class="span-12 form"><h2>Skills</h2>
+            <p class="hint pad">Every switched-on skill is offered to the agent, which picks what fits each video. Switch one off to hide it from every agent. Codex reads them through .agents/skills. No MCP servers.</p>
+            <ul class="skill-grid" id="skills"></ul>
+            <form class="group add-skill" id="skill-add-form">
+              <label class="row">Add your own
+                <input id="skill-repo" placeholder="GitHub repo: owner/name or its URL" aria-label="GitHub repo" />
+              </label>
+            </form>
+            <div class="actions">
+              <button type="button" id="skill-add-github" data-busy>Add From GitHub</button>
+              <button type="button" id="skill-add-folder" data-busy>Add From Folder</button>
+              <button type="button" class="plain" id="skills-btn" data-busy>Install or Update All</button>
+            </div>
           </div>
         </div>
       </section>

@@ -276,6 +276,23 @@ button.plain:hover:not(:disabled) { background: var(--fill); }
 button.small { height: 24px; font-size: 12px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
+/* Create mode and footage editing */
+.segmented.create-mode label { height: 34px; }
+.footage { display: flex; flex-direction: column; gap: 10px; }
+#ft-tight { width: 62%; }
+
+/* Skills you can switch on and off, or add */
+.skill-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px; }
+.skill-grid li { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 6px 8px 6px 12px; border-radius: var(--r-sm); background: var(--group); box-shadow: inset 0 0 0 0.5px var(--group-line); }
+.skill-grid li.off { opacity: 0.55; }
+.skill-grid .skill-name { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.skill-grid .skill-name b { font-weight: 500; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skill-grid .skill-name small { font-size: 11px; color: var(--accent-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skill-grid input.switch { width: 32px; height: 19px; }
+.skill-grid input.switch::after { width: 15px; height: 15px; }
+.skill-grid input.switch:checked::after { transform: translateX(13px); }
+.add-skill .row > input { width: 70%; }
+
 /* Unfinished jobs, continued by another model */
 .unfinished { display: flex; flex-direction: column; gap: 10px; margin-bottom: 6px; }
 .tab-badge { margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: #ff9f0a; color: #1d1d1f; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }

@@ -30,6 +30,7 @@
     <symbol id="i-create" viewBox="0 0 24 24"><path d="M12 3.5 13.9 9 19.5 11 13.9 13 12 18.5 10.1 13 4.5 11 10.1 9Z"/><path d="M19 3v3M17.5 4.5h3"/></symbol>
     <symbol id="i-library" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9.5 4.5 2.5-4.5 2.5Z"/></symbol>
     <symbol id="i-series" viewBox="0 0 24 24"><rect x="3" y="8" width="13" height="11" rx="2.5"/><path d="M7 5h10.5A2.5 2.5 0 0 1 20 7.5V15"/><path d="m8.5 11.2 3.5 2.3-3.5 2.3Z"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4.5 6.5A2.5 2.5 0 0 1 7 4h10a2.5 2.5 0 0 1 2.5 2.5v7A2.5 2.5 0 0 1 17 16H10l-4.5 3.5V16A2.5 2.5 0 0 1 4.5 13.5Z"/><path d="M8.5 9h7M8.5 12h4.5"/></symbol>
     <symbol id="i-edit" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M8 7.5 20 17M8 16.5 20 7"/></symbol>
     <symbol id="i-publish" viewBox="0 0 24 24"><path d="M12 15.5V4M7.5 8.5 12 4l4.5 4.5"/><path d="M4.5 14v3.5a2.5 2.5 0 0 0 2.5 2.5h10a2.5 2.5 0 0 0 2.5-2.5V14"/></symbol>
     <symbol id="i-setup" viewBox="0 0 24 24"><path d="M4 7.5h9M17 7.5h3M4 16.5h3M11 16.5h9"/><circle cx="15" cy="7.5" r="2"/><circle cx="9" cy="16.5" r="2"/></symbol>
@@ -49,11 +50,17 @@
     <button class="tab is-active" data-view="create"><svg class="icon"><use href="#i-create"/></svg>Create<span class="tab-badge" id="jobs-badge" hidden></span></button>
     <button class="tab" data-view="series"><svg class="icon"><use href="#i-series"/></svg>Series</button>
     <button class="tab" data-view="library"><svg class="icon"><use href="#i-library"/></svg>Library</button>
+    <button class="tab" data-view="chat"><svg class="icon"><use href="#i-chat"/></svg>Chat</button>
     <button class="tab" data-view="edit"><svg class="icon"><use href="#i-edit"/></svg>Edit</button>
     <button class="tab" data-view="publish"><svg class="icon"><use href="#i-publish"/></svg>Publish</button>
     <p class="side-heading">Machine</p>
     <button class="tab" data-view="setup"><svg class="icon"><use href="#i-setup"/></svg>Setup</button>
     <div class="side-foot">
+      <div class="update-card" id="update-card" hidden>
+        <b id="update-title">Update available</b>
+        <span class="hint" id="update-text"></span>
+        <button type="button" class="primary small" id="update-btn">Update and Restart</button>
+      </div>
       <div class="segmented appearance" role="radiogroup" aria-label="Appearance">
         <label><input type="radio" name="appearance" value="system" />System</label>
         <label><input type="radio" name="appearance" value="light" />Light</label>
@@ -93,13 +100,14 @@
             <div class="segmented create-mode" role="radiogroup" aria-label="What to make">
               <label><input type="radio" name="create-mode" value="new" checked />New Video</label>
               <label><input type="radio" name="create-mode" value="footage" />Edit My Footage</label>
+              <label><input type="radio" name="create-mode" value="ranking" />Ranking</label>
             </div>
             <div class="unfinished" id="unfinished" hidden>
               <h2>Unfinished</h2>
               <ul class="group jobs-list" id="jobs-list"></ul>
               <p class="hint pad">Pick any agent, model or Claude account below, then press Continue. The new model gets the original brief, the files made so far and the last steps, and finishes the job.</p>
             </div>
-            <div class="group">
+            <div class="group" id="agent-group">
               <label class="row">Run with
                 <select id="provider" required></select>
               </label>
@@ -155,7 +163,30 @@
               <p class="hint pad" id="ft-note">Only cutting pauses runs on FFmpeg alone: fast, and no AI usage.</p>
             </div>
 
-            <label class="stacked"><span id="idea-label">Idea</span>
+            <div class="ranking" id="ranking" hidden>
+              <div class="group">
+                <label class="row">Ranking <input id="rk-title" placeholder="the funniest cat fails" maxlength="80" /></label>
+                <label class="row">Voice
+                  <select id="rk-voice">
+                    <option value="alba">Alba</option><option value="marius">Marius</option><option value="jean">Jean</option>
+                    <option value="anna">Anna</option><option value="charles">Charles</option><option value="eve">Eve</option>
+                    <option value="george">George</option><option value="paul">Paul</option><option value="mary">Mary</option>
+                    <option value="michael">Michael</option><option value="vera">Vera</option><option value="jane">Jane</option>
+                  </select>
+                </label>
+              </div>
+              <div class="resources-head">
+                <span>Clips, best first</span>
+                <span class="actions"><button type="button" class="plain small" id="rk-clear" hidden>Clear</button><button type="button" class="small" id="rk-file">Add File</button></span>
+              </div>
+              <ol class="group rk-list" id="rk-list" hidden></ol>
+              <div class="group">
+                <label class="row">Add a link <input id="rk-link" placeholder="TikTok, YouTube or Shorts link" /></label>
+              </div>
+              <p class="hint pad">The video counts down, so #1 plays last. Each clip gets a Pocket TTS line ("Number 3"), 8 seconds by default, and the creator's handle on screen and in the description. Use clips you have the right to repost: YouTube does not pay for compilations of other people's videos without real commentary.</p>
+            </div>
+
+            <label class="stacked" id="idea-field"><span id="idea-label">Idea</span>
               <textarea id="idea" rows="6" required placeholder="A 60 second explainer on how black holes form, in an 80s cel anime style, with a calm voiceover and captions"></textarea>
             </label>
             <div class="resources" id="resources">
@@ -246,7 +277,7 @@
             <h1 id="h-library">Library</h1>
             <p>Renders and imported footage. Click to preview, tick to join.</p>
           </div>
-          <div class="actions"><button class="plain" id="refresh-btn">Refresh</button><button id="import-btn">Import Video</button></div>
+          <div class="actions"><input id="dl-link" class="dl-link" placeholder="Paste a TikTok or YouTube link" aria-label="Video link" /><button id="dl-btn" data-busy>Download</button><button class="plain" id="refresh-btn">Refresh</button><button id="import-btn">Import Video</button></div>
         </header>
         <div class="grid">
           <div class="span-7">
@@ -275,6 +306,44 @@
               <p class="hint">Edits save a new file. Originals stay untouched.</p>
               <div class="actions"><button class="plain" id="reveal-btn">Show in Finder</button><button id="to-edit-btn">Add to Timeline</button></div>
             </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Chat -->
+      <section class="view" id="view-chat" aria-labelledby="h-chat">
+        <header class="page-head with-actions">
+          <div>
+            <h1 id="h-chat">Chat</h1>
+            <p>Bring a video and tell the agent what to do with it. Each change is saved as a new version.</p>
+          </div>
+          <div class="actions">
+            <select id="chat-pick" aria-label="Video from the Library"></select>
+            <button type="button" id="chat-use">Use</button>
+            <button type="button" id="chat-import">Import Video</button>
+            <button type="button" class="plain" id="chat-new">New Chat</button>
+          </div>
+        </header>
+        <div class="grid">
+          <div class="span-7 stack">
+            <div class="screen">
+              <video id="chat-video" controls hidden></video>
+              <div class="screen-empty" id="chat-empty">
+                <svg class="icon icon-lg"><use href="#i-chat"/></svg>
+                <p><b>No video yet</b>Import one or pick it from the Library above, then ask for anything: trims, captions, a vertical cut, a voiceover, or a question about it.</p>
+              </div>
+            </div>
+            <div class="chat-versions" id="chat-versions" role="group" aria-label="Versions"></div>
+          </div>
+          <div class="span-5 chat-panel">
+            <ol class="chat-log" id="chat-log" aria-live="polite"></ol>
+            <form class="chat-input" id="chat-form">
+              <textarea id="chat-msg" rows="3" placeholder="Cut the first 10 seconds, add captions, and make it vertical for TikTok" aria-label="Message"></textarea>
+              <div class="actions">
+                <p class="hint" id="chat-agent"></p>
+                <button class="primary" data-busy>Send</button>
+              </div>
+            </form>
           </div>
         </div>
       </section>
@@ -380,8 +449,8 @@
           <p>The AI tools already set up on this Mac. Video Studio uses their own sign-ins, so there are no API keys to add.</p>
         </header>
         <div class="grid">
-          <div class="span-6 form"><h2>Coding Agents</h2><ul class="group status" id="clis"></ul>
-            <p class="hint pad">Agents run inside the studio with every video skill. Install one and restart to see it here.</p></div>
+          <div class="span-6 form"><h2>Coding Agents</h2><ul class="group status agents-setup" id="clis"></ul>
+            <p class="hint pad">Install runs each tool's official installer. Then press Sign In: a terminal opens, you log in with your own account, and the agent shows as ready. No API keys.</p></div>
           <div class="span-6 form"><h2>Claude Accounts</h2><ul class="group status" id="accounts"></ul>
             <p class="hint pad">Your default login plus each Codeship account. Pick one on the Create page; Claude Code then runs on that account's subscription.</p></div>
           <div class="span-6 form"><h2>Tools</h2><ul class="group status" id="tools"></ul></div>

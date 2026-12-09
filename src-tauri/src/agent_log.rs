@@ -76,6 +76,28 @@ pub fn describe(line: &str) -> Vec<String> {
         }
         return vec![format!("agent finished in {secs:.0}s{cost}")];
     }
+    // Antigravity CLI: {"event": "step_update" | "result", <event>: {...}}. Its text arrives in small deltas,
+    // so only tool steps and the final response are shown.
+    if let Some(event) = j["event"].as_str() {
+        let body = &j[event];
+        return match event {
+            "init" => vec!["agent started (Antigravity)".into()],
+            "step_update" if body["step_type"] == "tool" => {
+                let name = body["tool_name"].as_str().or(body["tool_info"]["name"].as_str()).unwrap_or("tool");
+                vec![tool_line(name, &body["tool_info"]["parameters"])]
+            }
+            "result" => {
+                let text = body["response"].as_str().unwrap_or("");
+                if body["status"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("error")) || body["error"].is_object() {
+                    vec![format!("agent error: {}", clip(body["error"]["message"].as_str().unwrap_or(text), MAX_TEXT))]
+                } else {
+                    let secs = body["duration_seconds"].as_f64().map(|d| format!(" in {d:.0}s")).unwrap_or_default();
+                    vec![format!("agent: {}", clip(text, MAX_TEXT)), format!("agent finished{secs}")]
+                }
+            }
+            _ => vec![],
+        };
+    }
     // Codex
     if kind == "item.completed" {
         let item = &j["item"];
@@ -162,6 +184,14 @@ mod tests {
         ]);
         assert_eq!(describe(r#"{"type":"result","duration_ms":61000,"total_cost_usd":0.4,"is_error":false}"#), ["agent finished in 61s, $0.40"]);
         assert!(describe(r#"{"type":"system","subtype":"hook_started"}"#).is_empty());
+    }
+
+    #[test]
+    fn describes_antigravity_stream_events() {
+        assert_eq!(describe(r#"{"event":"step_update","step_update":{"step_type":"tool","tool_name":"run_shell_command","tool_info":{"parameters":{"command":"ffmpeg -i a.mp4"}}}}"#), ["$ ffmpeg -i a.mp4"]);
+        assert!(describe(r#"{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"Hel"}}"#).is_empty());
+        assert_eq!(describe(r#"{"event":"result","result":{"status":"success","response":"Done.","duration_seconds":12}}"#), ["agent: Done.", "agent finished in 12s"]);
+        assert!(is_limit(&describe(r#"{"event":"result","result":{"status":"ERROR","error":{"message":"Quota exceeded"}}}"#)[0]));
     }
 
     #[test]

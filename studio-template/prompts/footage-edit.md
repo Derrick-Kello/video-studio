@@ -17,6 +17,9 @@ Motion graphics (when asked)
 - Support what is being said: a keyword card when a point is made, a number counting up when they cite one, an arrow or highlight when they point at something, a simple diagram for a process, a lower third with their name in the first seconds.
 - One consistent style for the whole video. Graphics enter and leave quickly (200 to 400 ms) and never cover the creator's face.
 
+Extra narration (only if the notes ask for it)
+- Use Pocket TTS. To match the creator, clone their voice from a clean 10 to 20 second sample of this footage: `pocket-tts generate --voice sample.wav --text "..." --output-path line.wav`. Never put words in their voice that they did not approve in the notes.
+
 Music and sound effects (when asked)
 - Music sits under the voice: duck it well below speech and bring it up only in gaps and the outro. Use free, licensed sound (earshot, foley with Openverse, real-sfx) and record each source and its licence.
 - Sound effects mark cuts and graphics (whooshes, pops, clicks), placed on the exact frame and kept subtle.

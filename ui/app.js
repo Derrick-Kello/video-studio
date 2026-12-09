@@ -173,8 +173,9 @@ function show(view) {
   $$(".tab").forEach((t) => t.classList.toggle("is-active", t.dataset.view === view));
   movePill();
   $$(".view").forEach((v) => v.classList.toggle("is-active", v.id === "view-" + view));
-  if (view === "library" || view === "publish" || view === "edit") refreshMedia();
+  if (view === "library" || view === "publish" || view === "edit" || view === "chat") refreshMedia();
   if (view === "edit") renderTimeline();
+  if (view === "chat") renderChat();
   if (view === "series") loadSeries();
 }
 $$(".tab").forEach((t) => (t.onclick = () => show(t.dataset.view)));
@@ -331,6 +332,7 @@ function thumbnailPayload() {
 
 $("#create-form").onsubmit = (e) => {
   e.preventDefault();
+  if (createMode() === "ranking") return makeRanking();
   const footage = footageRequest();
   if (footage && !footage.files.length) return log("Add your recordings first.");
   if (!$("#provider").value && !(footage && footage.files.length)) return log("Pick a model first (Setup lists what was found).");
@@ -439,6 +441,7 @@ async function refreshMedia() {
     list.append(el("li", { className: "empty-frames" }, el("b", { textContent: "No videos yet" }),
       "Generate one in Create, or import footage you shot to trim, reframe and publish it."));
   }
+  $("#chat-pick").replaceChildren(...media.filter((m) => isVideo(m.path)).map((m) => el("option", { value: m.path, textContent: m.name })));
   const add = $("#ed-add");
   const keepAdd = add.value;
   add.replaceChildren(...media.filter((m) => isVideo(m.path)).map((m) => el("option", { value: m.path, textContent: m.name })));
@@ -554,6 +557,162 @@ listen("tauri://drag-drop", (e) => {
 
 renderAttached();
 
+// ---------- chat: ask the agent to do something with a video ----------
+const newChat = () => ({ id: `${Math.floor(Date.now() / 1000)}-${Math.random().toString(36).slice(2, 6)}`, versions: [], current: 0, messages: [] });
+let chat = store.get("chat", null) || newChat();
+chat.messages = chat.messages.filter((m) => !m.working); // a reply that was still running when the app closed
+const saveChat = () => store.set("chat", chat);
+const verName = (i) => (i === 0 ? "Original" : "v" + i);
+
+function renderChat() {
+  saveChat();
+  const video = chat.versions[chat.current];
+  $("#chat-empty").hidden = !!video;
+  $("#chat-video").hidden = !video;
+  if (video && $("#chat-video").dataset.src !== video) {
+    $("#chat-video").dataset.src = video;
+    $("#chat-video").src = convertFileSrc(video) + "?t=" + Date.now();
+  }
+  $("#chat-versions").replaceChildren(...chat.versions.map((_, i) => {
+    const b = el("button", { type: "button", textContent: verName(i), className: i === chat.current ? "is-current" : "", ariaPressed: String(i === chat.current) });
+    b.onclick = () => { chat.current = i; renderChat(); };
+    return b;
+  }));
+  const log = $("#chat-log");
+  log.replaceChildren(...(chat.messages.length
+    ? chat.messages.map((m) => el("li", { className: m.role + (m.working ? " working" : "") }, m.text, ...(m.version ? [el("span", { className: "ver", textContent: "Saved as " + verName(m.version) })] : [])))
+    : [el("li", { className: "chat-empty", textContent: video ? "What should happen to this video?" : "Import a video to start." })]));
+  log.scrollTop = log.scrollHeight;
+  const agent = $("#provider").selectedOptions[0]?.textContent || "no agent";
+  $("#chat-agent").textContent = "Uses " + agent + (modelValue("video") ? " · " + modelValue("video") : "") + ", picked on Create";
+}
+
+function startChatWith(path) {
+  chat = newChat();
+  chat.versions = [path];
+  renderChat();
+}
+
+$("#chat-import").onclick = async () => {
+  const picked = await dialog.open({ title: "Choose a video to work on", filters: [{ name: "Video", extensions: ["mp4", "mov", "m4v", "webm", "mkv"] }] });
+  if (!picked) return;
+  try { startChatWith((await invoke("add_attachment", { path: picked })).path); } catch (e) { log("Error: " + e); }
+};
+$("#chat-use").onclick = () => $("#chat-pick").value && startChatWith($("#chat-pick").value);
+$("#chat-new").onclick = () => { chat = newChat(); renderChat(); };
+
+$("#chat-form").onsubmit = (e) => {
+  e.preventDefault();
+  const message = $("#chat-msg").value.trim();
+  if (!message) return;
+  if (!chat.versions.length) return log("Import a video first.");
+  if (!$("#provider").value.startsWith("cli:")) return log("Chat needs a coding agent: pick Claude Code, OpenCode or Codex under Run with on Create.");
+  const history = chat.messages.filter((m) => !m.working).map(({ role, text }) => ({ role, text }));
+  chat.messages.push({ role: "user", text: message }, { role: "agent", text: "Working on it...", working: true });
+  $("#chat-msg").value = "";
+  renderChat();
+  quiet(task("Working on your video", async () => {
+    try {
+      const out = await invoke("chat_send", { chatId: chat.id, video: chat.versions[chat.current], message, history, provider: providerPayload() });
+      const reply = { role: "agent", text: out.reply };
+      if (out.video) {
+        chat.versions.push(out.video);
+        chat.current = chat.versions.length - 1;
+        reply.version = chat.current;
+      }
+      chat.messages.splice(-1, 1, reply);
+    } catch (err) {
+      chat.messages.splice(-1, 1, { role: "agent", text: "That did not work: " + err });
+      throw err;
+    } finally {
+      renderChat();
+    }
+  }, message.length > 60 ? message.slice(0, 58) + "..." : message, true));
+};
+$("#chat-msg").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("#chat-form").requestSubmit(); }
+});
+
+// ---------- ranking: the trending countdown of clips ----------
+let rankItems = store.get("rankItems", []); // { source, label, start, end }, best first
+const shortSource = (src) => (/^https?:/i.test(src) ? src.replace(/^https?:\/\/(www\.)?/i, "") : src.split(/[\\/]/).pop());
+
+function renderRanking() {
+  store.set("rankItems", rankItems);
+  $("#rk-list").hidden = !rankItems.length;
+  $("#rk-clear").hidden = !rankItems.length;
+  $("#rk-list").replaceChildren(...rankItems.map((it, i) => {
+    const num = (v) => (v === "" || v == null ? "" : String(v));
+    const field = (key, ph, w) => {
+      const inp = el("input", { value: num(it[key]), placeholder: ph, ariaLabel: `${ph} for #${i + 1}` });
+      inp.onchange = () => { const v = inp.value.trim(); it[key] = key === "label" ? v : v === "" ? null : Number(v); store.set("rankItems", rankItems); };
+      return inp;
+    };
+    const btn = (icon, label, fn, disabled) => {
+      const b = el("button", { type: "button", className: "res-remove", ariaLabel: label, title: label, disabled }, svgIcon(icon));
+      b.onclick = fn;
+      return b;
+    };
+    const move = (d) => () => { const [x] = rankItems.splice(i, 1); rankItems.splice(i + d, 0, x); renderRanking(); };
+    return el("li", {},
+      el("span", { className: "rk-rank", textContent: "#" + (i + 1) }),
+      el("span", { className: "rk-src", textContent: shortSource(it.source), title: it.source }),
+      el("span", { className: "rk-buttons" },
+        btn("i-chevron", "Move up", move(-1), i === 0),
+        btn("i-close", "Remove", () => { rankItems.splice(i, 1); renderRanking(); })),
+      el("span", { className: "rk-fields" }, field("label", "Label (optional)"), field("start", "Start s"), field("end", "End s")));
+  }));
+}
+
+function addRankSource(source) {
+  if (rankItems.length >= 10) return log("A ranking holds up to 10 clips.");
+  rankItems.push({ source, label: "", start: null, end: null });
+  renderRanking();
+}
+
+$("#rk-link").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  const link = $("#rk-link").value.trim();
+  if (!/^https?:\/\//i.test(link)) return log("Paste a full link starting with https://");
+  addRankSource(link);
+  $("#rk-link").value = "";
+});
+$("#rk-file").onclick = async () => {
+  const picked = await dialog.open({ multiple: true, title: "Add clips to the ranking", filters: [{ name: "Video", extensions: ["mp4", "mov", "m4v", "webm", "mkv"] }] });
+  for (const p of [].concat(picked || [])) addRankSource(p);
+};
+$("#rk-clear").onclick = () => { rankItems = []; renderRanking(); };
+
+function makeRanking() {
+  const title = $("#rk-title").value.trim();
+  if (!title) return log("Give the ranking a title, like \"the funniest cat fails\".");
+  if (rankItems.length < 2) return log("Add at least two clips.");
+  store.set("rkTitle", title);
+  quiet(task("Making the ranking", async () => {
+    const out = await invoke("make_ranking", { req: { title, items: rankItems, vertical: vertical(), voice: $("#rk-voice").value } });
+    log("Saved " + out.path);
+    showVideo($("#create-preview"), $("#create-empty"), out.path, true);
+  }, "Ranking " + title, true));
+}
+$("#rk-title").value = store.get("rkTitle", "");
+$("#rk-voice").value = store.get("rkVoice", "alba");
+$("#rk-voice").onchange = () => store.set("rkVoice", $("#rk-voice").value);
+renderRanking();
+
+// Library: download a video from its link.
+$("#dl-btn").onclick = () => {
+  const url = $("#dl-link").value.trim();
+  if (!/^https?:\/\//i.test(url)) return log("Paste a full link starting with https://");
+  quiet(task("Downloading", async () => {
+    const out = await invoke("download_link", { url });
+    $("#dl-link").value = "";
+    await refreshMedia();
+    openClip(out.path);
+  }, "Downloading video"));
+};
+$("#dl-link").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("#dl-btn").click(); } });
+
 // ---------- edit my footage: the creator's own recordings ----------
 let footageFiles = store.get("footage", []); // { path (inside ~/VideoStudio/attachments), name }
 const createMode = () => $("input[name=create-mode]:checked").value;
@@ -608,18 +767,27 @@ async function addFootage(paths) {
 
 function onModeChange() {
   const footage = createMode() === "footage";
+  const ranking = createMode() === "ranking";
   store.set("createMode", createMode());
   $("#footage").hidden = !footage;
+  // A ranking is rendered by the app itself, so the agent, idea and attachment controls step aside.
+  $("#ranking").hidden = !ranking;
+  for (const id of ["#agent-group", "#idea-field", "#resources", "#cli-model-hint"]) $(id).hidden = ranking;
+  if (ranking) $("#thumb-group").hidden = true;
+  else updatePlan();
   $("#idea-label").textContent = footage ? "Notes for the editor" : "Idea";
   $("#idea").required = !footage && !$("#series-pick").value;
   $("#idea").placeholder = footage
     ? "Optional. For example: keep the intro, cut the second take of the price part, punch in on the jokes."
     : "A 60 second explainer on how black holes form, in an 80s cel anime style, with a calm voiceover and captions";
-  $("#create-form button.primary.large").textContent = footage ? "Edit Footage" : "Generate Video";
-  $("#h-create").textContent = footage ? "Edit Footage" : "New Video";
-  $("#h-create").nextElementSibling.textContent = footage
-    ? "Add your raw recordings. The studio cuts the pauses, and your model adds captions, graphics and sound if you ask."
-    : "Describe it. Your model writes the animation and renders an MP4.";
+  $("#idea").required = !footage && !ranking && !$("#series-pick").value;
+  $("#create-form button.primary.large").textContent = ranking ? "Make Ranking" : footage ? "Edit Footage" : "Generate Video";
+  $("#h-create").textContent = ranking ? "Ranking" : footage ? "Edit Footage" : "New Video";
+  $("#h-create").nextElementSibling.textContent = ranking
+    ? "Rank clips in the trending countdown format: links or files, a voice for each rank, credits on screen."
+    : footage
+      ? "Add your raw recordings. The studio cuts the pauses, and your model adds captions, graphics and sound if you ask."
+      : "Describe it. Your model writes the animation and renders an MP4.";
   updateFootageNote();
 }
 
@@ -941,6 +1109,66 @@ $("#upload-form").onsubmit = async (e) => {
 $("#up-reveal").onclick = () => exported && opener.revealItemInDir(exported);
 $("#open-studio").onclick = () => opener.openUrl("https://studio.youtube.com");
 
+// ---------- in-app updates from GitHub Releases ----------
+async function checkForUpdate() {
+  const updater = window.__TAURI__?.updater;
+  if (!updater) return;
+  let update;
+  try { update = await updater.check(); } catch { return; } // offline, or no release published yet
+  if (!update) return;
+  $("#update-title").textContent = `Version ${update.version} is ready`;
+  $("#update-text").textContent = update.body ? update.body.split("\n").find((l) => l.trim() && !l.startsWith("#"))?.slice(0, 120) || "" : "";
+  $("#update-card").hidden = false;
+  $("#update-btn").onclick = () => quiet(task("Updating", async () => {
+    let total = 0, done = 0;
+    await update.downloadAndInstall((e) => {
+      if (e.event === "Started") total = e.data.contentLength || 0;
+      if (e.event === "Progressed") { done += e.data.chunkLength; if (total) $("#update-text").textContent = `Downloading ${Math.round((done / total) * 100)}%`; }
+    });
+    await window.__TAURI__.process.relaunch();
+  }, `Updating to ${update.version}`));
+}
+
+// ---------- setup: install and sign in to agents ----------
+let installersList = [];
+async function renderAgents() {
+  if (!installersList.length) installersList = await invoke("installers").catch(() => []);
+  const mac = /Mac/i.test(navigator.platform), win = /Win/i.test(navigator.platform);
+  $("#clis").replaceChildren(...installersList.map((it) => {
+    const cli = info.clis.find((c) => c.id === it.id);
+    const found = it.id === "ollama" ? info.ollama.length > 0 : !!cli?.path;
+    const canInstall = win ? !!it.windows : mac && it.id === "ollama" ? false : !!it.unix;
+    const buttons = [];
+    if (!found && canInstall) {
+      const b = el("button", { type: "button", textContent: "Install" });
+      b.dataset.busy = "";
+      b.onclick = () => quiet(task("Installing " + it.name, async () => {
+        await invoke("install_agent", { id: it.id });
+        info = await invoke("info");
+        renderAgents();
+        fillProviderSelect();
+      }, "Installing " + it.name));
+      buttons.push(b);
+    } else if (!found) {
+      const b = el("button", { type: "button", textContent: "Get It" });
+      b.onclick = () => opener.openUrl(it.docs);
+      buttons.push(b);
+    }
+    if (found && it.signin) {
+      const b = el("button", { type: "button", textContent: "Sign In" });
+      b.onclick = () => invoke("signin_agent", { id: it.id }).then(() => log(`A terminal opened for ${it.name}: finish signing in there.`)).catch((e) => log("Error: " + e));
+      buttons.push(b);
+    }
+    const docs = el("button", { type: "button", className: "plain", textContent: "Docs" });
+    docs.onclick = () => opener.openUrl(it.docs);
+    buttons.push(docs);
+    const status = found ? (it.id === "ollama" ? `${info.ollama.length} local models` : cli.path) : "not installed";
+    return el("li", { className: found ? "on" : "" }, el("span", { className: "dot" }),
+      el("span", { className: "agent-meta" }, el("b", { textContent: it.name }), el("span", { className: "path", textContent: status, title: status })),
+      el("span", { className: "actions" }, ...buttons));
+  }));
+}
+
 // ---------- setup ----------
 function statusRow(name, path, missing = "not found") {
   return el("li", { className: path ? "on" : "" }, el("span", { className: "dot" }), el("b", { textContent: name }),
@@ -989,7 +1217,7 @@ async function boot() {
   const chip = $("#agent-chip");
   chip.classList.toggle("is-ok", found.length > 0);
   chip.lastElementChild.textContent = found.length ? found.map((c) => c.name).join(", ") + " ready" : "No coding agent found";
-  $("#clis").replaceChildren(...info.clis.map((c) => statusRow(c.name, c.path)));
+  renderAgents();
   $("#tools").replaceChildren(...info.tools.map((t) => statusRow(t.name, t.path)),
     statusRow("ollama server", info.ollama.length ? `${info.ollama.length} models` : ""));
   renderSkills();
@@ -1009,6 +1237,7 @@ async function boot() {
   fillPlatforms();
   loadSeries();
   loadJobs();
+  checkForUpdate();
   fillThumbnailAgents();
   if (!info.skills.length) {
     log("First run: fetching the free video skills into " + info.workspace);

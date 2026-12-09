@@ -15,6 +15,7 @@ Structure
 
 Sound and text
 - Narration first: write the script, then animate to it. Natural pace, about 140 to 160 words a minute.
+- Voice it with Pocket TTS: `pocket-tts generate --text "..." --voice alba --output-path scene1.wav`, one voice for the whole video, one file per scene so timing stays editable.
 - Captions burned in or as a track, short lines, never covering the subject.
 - Music under the voice, ducked. Aim for about -14 LUFS overall loudness, no clipping.
 

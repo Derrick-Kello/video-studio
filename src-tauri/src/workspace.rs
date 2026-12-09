@@ -76,15 +76,143 @@ pub fn venv_bin(venv: &Path) -> PathBuf {
     venv.join(if cfg!(windows) { "Scripts" } else { "bin" })
 }
 
-/// PATH for agent runs: the studio's own tools first, then the user's.
+/// Where the Pocket TTS binary lives; agent runs get it on PATH for narration.
+pub fn pocket_tts_bin() -> PathBuf {
+    root().join(".tools").join("pocket-tts").join("bin")
+}
+
+/// Where yt-dlp lives; it downloads TikTok and YouTube videos from their links.
+pub fn ytdlp_bin() -> PathBuf {
+    root().join(".tools").join("yt-dlp").join("bin")
+}
+
+/// yt-dlp's single-file release build for this computer.
+pub fn ytdlp_asset(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("macos", _) => Some("yt-dlp_macos"),
+        ("linux", "x86_64") => Some("yt-dlp_linux"),
+        ("linux", "aarch64") => Some("yt-dlp_linux_aarch64"),
+        ("windows", "x86_64") => Some("yt-dlp.exe"),
+        ("windows", "aarch64") => Some("yt-dlp_arm64.exe"),
+        _ => None,
+    }
+}
+
+/// yt-dlp's path, downloading its latest release first if it is not installed. Blocking.
+pub fn ensure_ytdlp() -> Result<String, String> {
+    if let Some(p) = proc::which_in(&ytdlp_bin(), "yt-dlp") {
+        return Ok(p);
+    }
+    let asset = ytdlp_asset(std::env::consts::OS, std::env::consts::ARCH).ok_or("no yt-dlp build for this computer")?;
+    let url = format!("https://github.com/yt-dlp/yt-dlp/releases/latest/download/{asset}");
+    let bytes = reqwest::blocking::Client::builder()
+        .user_agent("video-studio")
+        .build()
+        .and_then(|c| c.get(url).send())
+        .and_then(|r| r.error_for_status())
+        .and_then(|r| r.bytes())
+        .map_err(|e| format!("downloading yt-dlp: {e}"))?;
+    fs::create_dir_all(ytdlp_bin()).map_err(|e| e.to_string())?;
+    let exe = ytdlp_bin().join(if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" });
+    fs::write(&exe, &bytes).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    }
+    Ok(exe.to_string_lossy().into_owned())
+}
+
+/// PATH for agent runs: the studio's own tools (earshot, pocket-tts, yt-dlp) first, then the user's.
 pub fn agent_path() -> String {
     let user = std::env::var_os("PATH").unwrap_or_default();
-    let bin = venv_bin(&earshot_dir());
-    if !bin.is_dir() {
-        return user.to_string_lossy().into_owned();
-    }
-    let dirs = std::iter::once(bin).chain(std::env::split_paths(&user));
+    let ours: Vec<PathBuf> = [venv_bin(&earshot_dir()), pocket_tts_bin(), ytdlp_bin()].into_iter().filter(|d| d.is_dir()).collect();
+    let dirs = ours.into_iter().chain(std::env::split_paths(&user));
     std::env::join_paths(dirs).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| user.to_string_lossy().into_owned())
+}
+
+/// The release archive name for this machine, e.g. "pocket-tts-3.3.0-aarch64-apple-darwin.tar.gz".
+pub fn pick_pocket_tts_asset<'a>(names: &[&'a str], os: &str, arch: &str) -> Option<&'a str> {
+    let triple = match (os, arch) {
+        ("macos", "aarch64") => "aarch64-apple-darwin",
+        ("macos", "x86_64") => "x86_64-apple-darwin",
+        ("linux", "aarch64") => "aarch64-unknown-linux-gnu",
+        ("linux", "x86_64") => "x86_64-unknown-linux-gnu",
+        ("windows", "x86_64") => "x86_64-pc-windows-msvc",
+        _ => return None,
+    };
+    // The "-v2" builds are for old CPUs without AVX2; the regular one is faster where it runs.
+    names.iter().copied().find(|n| n.contains(triple) && !n.contains("-v2") && (n.ends_with(".tar.gz") || n.ends_with(".zip")))
+}
+
+/// Downloads Kyutai's standalone Pocket TTS binary (no Python or PyTorch) into .tools/pocket-tts/bin.
+/// Best effort: narration falls back to whatever the agent picks if this fails, and the log says why.
+pub async fn install_pocket_tts(app: &AppHandle) {
+    let dir = pocket_tts_bin();
+    let exe = dir.join(if cfg!(windows) { "pocket-tts.exe" } else { "pocket-tts" });
+    let staging = root().join(".tools").join("pocket-tts").join("download");
+    let fetched = {
+        let staging = staging.clone();
+        tauri::async_runtime::spawn_blocking(move || -> Result<PathBuf, String> {
+            let client = reqwest::blocking::Client::builder().user_agent("video-studio").build().map_err(|e| e.to_string())?;
+            let release: serde_json::Value = client
+                .get("https://api.github.com/repos/kyutai-labs/pocket-tts/releases/latest")
+                .send()
+                .and_then(|r| r.error_for_status())
+                .and_then(|r| r.json())
+                .map_err(|e| format!("release lookup: {e}"))?;
+            let assets = release["assets"].as_array().cloned().unwrap_or_default();
+            let names: Vec<&str> = assets.iter().filter_map(|a| a["name"].as_str()).collect();
+            let name = pick_pocket_tts_asset(&names, std::env::consts::OS, std::env::consts::ARCH).ok_or("no Pocket TTS build for this computer")?;
+            let url = assets.iter().find(|a| a["name"] == name).and_then(|a| a["browser_download_url"].as_str()).ok_or("no download link")?;
+            let bytes = client.get(url).send().and_then(|r| r.error_for_status()).and_then(|r| r.bytes()).map_err(|e| format!("download: {e}"))?;
+            let _ = fs::remove_dir_all(&staging);
+            fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+            let archive = staging.join(name);
+            fs::write(&archive, &bytes).map_err(|e| e.to_string())?;
+            Ok(archive)
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r)
+    };
+    let archive = match fetched {
+        Ok(a) => a,
+        Err(e) => return proc::log(app, format!("pocket-tts: {e}")),
+    };
+    // tar unpacks .tar.gz everywhere and .zip on Windows 10 and later.
+    let Some(tar) = proc::which("tar") else { return proc::log(app, "pocket-tts: tar not found, so it could not be unpacked") };
+    if let Err(e) = proc::run(app, &tar, &["-xf".into(), archive.to_string_lossy().into()], &staging, &[]).await {
+        return proc::log(app, format!("pocket-tts: unpack failed: {e}"));
+    }
+    let name = exe.file_name().unwrap().to_owned();
+    let found = fn_find(&staging, &name);
+    let Some(found) = found else { return proc::log(app, "pocket-tts: the archive had no pocket-tts program") };
+    if let Err(e) = fs::create_dir_all(&dir).and_then(|_| fs::copy(&found, &exe).map(|_| ())) {
+        return proc::log(app, format!("pocket-tts: could not install: {e}"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&exe, fs::Permissions::from_mode(0o755));
+    }
+    let _ = fs::remove_dir_all(&staging);
+    proc::log(app, "pocket-tts: installed for narration (its voice model downloads on first use)");
+}
+
+/// Finds a file by name anywhere under `dir`.
+fn fn_find(dir: &Path, name: &std::ffi::OsStr) -> Option<PathBuf> {
+    for e in fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if let Some(f) = fn_find(&p, name) {
+                return Some(f);
+            }
+        } else if p.file_name() == Some(name) {
+            return Some(p);
+        }
+    }
+    None
 }
 
 /// A skill entry "parent/*" means every folder in parent that holds a SKILL.md.
@@ -243,6 +371,13 @@ pub async fn install_skills(app: &AppHandle) -> Result<Vec<String>, String> {
         if *repo == "Leonxlnx/earshot" {
             install_earshot(app, &dir).await;
         }
+    }
+    install_pocket_tts(app).await;
+    // Keep yt-dlp current: video sites change often and old versions stop working.
+    let _ = fs::remove_dir_all(ytdlp_bin());
+    match tauri::async_runtime::spawn_blocking(ensure_ytdlp).await.map_err(|e| e.to_string()).and_then(|r| r) {
+        Ok(_) => proc::log(app, "yt-dlp: installed for downloading videos from links"),
+        Err(e) => proc::log(app, format!("yt-dlp: {e}")),
     }
     // The user's own skills: GitHub ones are updated, folder ones copied again from where they live.
     for src in my_sources() {
@@ -450,13 +585,33 @@ pub fn all_skills() -> Vec<SkillInfo> {
 
 /// earshot's skills call the `earshot` command, so install it into a private venv (CPU only, no model download).
 /// Best effort: the skills still install if Python is missing, and the log says why.
+/// The Python version a venv was made with, read from its pyvenv.cfg ("3.15.2").
+fn venv_python_version(venv: &Path) -> Option<String> {
+    fs::read_to_string(venv.join("pyvenv.cfg"))
+        .ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix("version").map(|v| v.trim_start_matches([' ', '=', '_', 'i', 'n', 'f', 'o']).trim().to_string()))
+}
+
+/// PyTorch, which earshot's listening needs, ships wheels for Python 3.10 to 3.14.
+fn torch_supports(version: &str) -> bool {
+    let mut parts = version.split('.').filter_map(|p| p.parse::<u32>().ok());
+    matches!((parts.next(), parts.next()), (Some(3), Some(minor)) if (10..=14).contains(&minor))
+}
+
 async fn install_earshot(app: &AppHandle, repo_dir: &Path) {
-    let Some(python) = proc::which("python3").or_else(|| proc::which("python")) else {
+    // Prefer a Python that PyTorch supports, so earshot can listen and measure, not only make sounds.
+    let Some(python) = ["python3.13", "python3.12", "python3.14", "python3.11", "python3", "python"].iter().find_map(|p| proc::which(p)) else {
         proc::log(app, "earshot: python3 not found, so its command is not installed; install Python 3.10+ and press Install again");
         return;
     };
     let venv = earshot_dir();
     let venv_s = venv.to_string_lossy().into_owned();
+    // A venv made on a Python without PyTorch wheels is rebuilt once on a supported one.
+    if venv_python_version(&venv).is_some_and(|v| !torch_supports(&v)) && !python.ends_with("python3") && !python.ends_with("python") {
+        proc::log(app, "earshot: rebuilding its Python environment on a Python that PyTorch supports");
+        let _ = fs::remove_dir_all(&venv);
+    }
     if proc::which_in(&venv_bin(&venv), "pip").is_none() {
         if let Err(e) = proc::run(app, &python, &["-m".into(), "venv".into(), venv_s.clone()], &root(), &[]).await {
             proc::log(app, format!("earshot: could not make its Python environment: {e}"));
@@ -467,7 +622,10 @@ async fn install_earshot(app: &AppHandle, repo_dir: &Path) {
         proc::log(app, "earshot: its Python environment has no pip");
         return;
     };
-    let args = ["install", "-q", "--upgrade", &repo_dir.to_string_lossy()].map(String::from).to_vec();
+    // listen (CLAP models), measure (loudness) and images (sheets); the first install downloads PyTorch.
+    let spec = format!("{}[listen,measure,images]", repo_dir.to_string_lossy());
+    let args = ["install", "-q", "--upgrade", &spec].map(String::from).to_vec();
+    proc::log(app, "earshot: installing with its listening and measuring extras (the first time downloads PyTorch, a few hundred MB)");
     match proc::run(app, &pip, &args, &root(), &[]).await {
         Ok(()) => proc::log(app, "earshot: command installed for agents"),
         Err(e) => proc::log(app, format!("earshot: install failed: {e}")),
@@ -532,6 +690,43 @@ mod tests {
         assert_eq!(describe("---\ndescription: |\n  Line one\n\n  line two\n---"), "Line one line two");
         assert_eq!(describe("---\ndescription: 给一个主题。Turn any topic into a video.\n---"), "Turn any topic into a video.");
         assert!(describe(&format!("---\ndescription: {}\n---", "a".repeat(300))).ends_with("..."));
+    }
+
+    #[test]
+    fn picks_the_ytdlp_build_for_this_computer() {
+        assert_eq!(ytdlp_asset("macos", "aarch64"), Some("yt-dlp_macos"));
+        assert_eq!(ytdlp_asset("linux", "aarch64"), Some("yt-dlp_linux_aarch64"));
+        assert_eq!(ytdlp_asset("windows", "x86_64"), Some("yt-dlp.exe"));
+        assert_eq!(ytdlp_asset("freebsd", "x86_64"), None);
+    }
+
+    #[test]
+    fn knows_which_pythons_pytorch_supports() {
+        assert!(torch_supports("3.13.5") && torch_supports("3.10") && torch_supports("3.14.0"));
+        assert!(!torch_supports("3.15.2") && !torch_supports("3.9.1") && !torch_supports("garbage"));
+        let dir = std::env::temp_dir().join(format!("vs-venv-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("pyvenv.cfg"), "home = /opt/homebrew/bin\nversion_info = 3.15.2\n").unwrap();
+        assert_eq!(venv_python_version(&dir).as_deref(), Some("3.15.2"));
+        fs::write(dir.join("pyvenv.cfg"), "home = /x\nversion = 3.13.1\n").unwrap();
+        assert_eq!(venv_python_version(&dir).as_deref(), Some("3.13.1"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn picks_the_pocket_tts_build_for_this_computer() {
+        let names = [
+            "pocket-tts-3.3.0-aarch64-apple-darwin.tar.gz",
+            "pocket-tts-3.3.0-x86_64-apple-darwin.tar.gz",
+            "pocket-tts-3.3.0-x86_64-unknown-linux-gnu-v2.tar.gz",
+            "pocket-tts-3.3.0-x86_64-unknown-linux-gnu.tar.gz",
+            "pocket-tts-3.3.0-x86_64-pc-windows-msvc.zip",
+            "SHA256SUMS",
+        ];
+        assert_eq!(pick_pocket_tts_asset(&names, "macos", "aarch64"), Some(names[0]));
+        assert_eq!(pick_pocket_tts_asset(&names, "linux", "x86_64"), Some(names[3]));
+        assert_eq!(pick_pocket_tts_asset(&names, "windows", "x86_64"), Some(names[4]));
+        assert_eq!(pick_pocket_tts_asset(&names, "freebsd", "x86_64"), None);
     }
 
     #[test]

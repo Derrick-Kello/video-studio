@@ -276,7 +276,21 @@ button.plain:hover:not(:disabled) { background: var(--fill); }
 button.small { height: 24px; font-size: 12px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
+/* Ranking: an ordered list of clips, best first */
+.ranking { display: flex; flex-direction: column; gap: 10px; }
+.ranking .row > input, .ranking .row > select { width: 62%; }
+.rk-list { padding: 0; list-style: none; }
+.rk-list li { display: grid; grid-template-columns: 36px 1fr auto; gap: 6px 10px; align-items: center; padding: 10px 8px 10px 12px; box-shadow: inset 0 -0.5px 0 var(--sep); }
+.rk-list li:last-child { box-shadow: none; }
+.rk-rank { grid-row: span 2; font: 800 20px/1 -apple-system, BlinkMacSystemFont, sans-serif; color: var(--accent-text); }
+.rk-src { font-size: 12px; color: var(--label-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rk-fields { grid-column: 2; display: grid; grid-template-columns: 1fr 64px 64px; gap: 6px; }
+.rk-fields input { height: 26px; font-size: 12px; min-width: 0; }
+.rk-buttons { grid-column: 3; grid-row: 1 / span 2; display: flex; gap: 2px; }
+.dl-link { width: 260px; }
+
 /* Create mode and footage editing */
+.segmented.create-mode { grid-template-columns: repeat(3, 1fr); }
 .segmented.create-mode label { height: 34px; }
 .footage { display: flex; flex-direction: column; gap: 10px; }
 #ft-tight { width: 62%; }
@@ -410,6 +424,25 @@ button.small { height: 24px; font-size: 12px; }
 .episode-list .ep-log { color: var(--label-2); font-size: 12px; }
 .episode-list .empty { grid-template-columns: 1fr; color: var(--label-2); }
 
+/* ---------- Chat ---------- */
+#chat-pick { width: 180px; }
+#view-chat .page-head .actions { flex-wrap: nowrap; }
+.chat-versions { display: flex; flex-wrap: wrap; gap: 6px; }
+.chat-versions button { height: 26px; padding: 0 12px; font-size: 12px; }
+.chat-versions button.is-current { background: var(--group); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.chat-panel { display: flex; flex-direction: column; gap: 12px; min-width: 0; height: min(68vh, 640px); }
+.chat-log { flex: 1; min-height: 0; overflow: auto; list-style: none; margin: 0; padding: 4px 2px; display: flex; flex-direction: column; gap: 10px; }
+.chat-log li { max-width: 88%; padding: 9px 13px; border-radius: 16px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; animation: rise 220ms var(--ease-out) both; }
+.chat-log li.user { align-self: flex-end; background: var(--fill-hover); border-bottom-right-radius: 6px; }
+.chat-log li.agent { align-self: flex-start; background: var(--group); box-shadow: inset 0 0 0 0.5px var(--group-line); border-bottom-left-radius: 6px; }
+.chat-log li.agent.working { color: var(--label-2); }
+.chat-log li .ver { display: block; margin-top: 6px; font-size: 11.5px; color: var(--accent-text); font-weight: 600; }
+.chat-log .chat-empty { align-self: stretch; max-width: none; background: none; color: var(--label-2); text-align: center; padding: 40px 12px; }
+.chat-input { display: flex; flex-direction: column; gap: 8px; }
+.chat-input textarea { resize: none; }
+.chat-input .actions { justify-content: space-between; flex-wrap: nowrap; }
+.chat-input .hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* ---------- Edit ---------- */
 .editor-screen { max-height: 52vh; margin: 0 auto 14px; }
 .editor-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
@@ -436,7 +469,18 @@ button.small { height: 24px; font-size: 12px; }
 .segmented.editor-frame { grid-template-columns: repeat(2, 64px); }
 .segmented.editor-frame label { height: 26px; }
 
+/* In-app update, at the foot of the sidebar */
+.update-card { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; margin-bottom: 6px; border-radius: var(--r); background: var(--group); box-shadow: inset 0 0 0 0.5px var(--group-line); animation: rise 280ms var(--ease-out) both; }
+.update-card b { font-size: 12.5px; }
+.update-card .hint { font-size: 11.5px; }
+.update-card button { align-self: flex-start; }
+
 /* ---------- Setup ---------- */
+.agents-setup li { grid-template-columns: 10px 1fr auto; padding: 8px 10px 8px 14px; }
+.agents-setup .agent-meta { display: flex; flex-direction: column; min-width: 0; }
+.agents-setup .agent-meta .path { text-align: left; }
+.agents-setup .actions { flex-wrap: nowrap; gap: 4px; }
+.agents-setup .actions button { height: 26px; font-size: 12px; padding: 0 12px; }
 .status li { display: grid; grid-template-columns: 10px 110px 1fr; align-items: center; gap: 12px; min-height: 40px; padding: 0 14px; box-shadow: inset 0 -0.5px 0 var(--sep); }
 .status li:last-child { box-shadow: none; }
 .status .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--label-3); opacity: 0.6; }
@@ -520,3 +564,4 @@ button[aria-busy="true"]::after {
 @media (prefers-contrast: more) {
   :root { --glass: var(--content); --group-line: var(--label-3); --sep: var(--label-3); }
 }
+.rk-buttons button:first-child svg { transform: rotate(180deg); }

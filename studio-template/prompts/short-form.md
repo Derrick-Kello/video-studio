@@ -14,6 +14,7 @@ Structure
 Sound and text
 - Big, bold captions in the centre band of the safe zone, 2 to 5 words at a time, timed to the voice.
 - Voice or a strong beat from the first frame. Loud and clear for phone speakers, about -14 LUFS.
+- Voice it with Pocket TTS: `pocket-tts generate --text "..." --voice marius --output-path voice.wav`, at a brisk pace.
 
 Quality bar
 - Readable on a phone at arm's length. High contrast, simple shapes, one focal point per shot.

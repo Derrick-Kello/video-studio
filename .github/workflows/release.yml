@@ -58,6 +58,9 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Signs the update bundles; the app checks them against the public key in tauri.conf.json.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: v__VERSION__
           releaseName: Video Studio v__VERSION__
@@ -69,6 +72,7 @@ jobs:
             - Linux: `.AppImage` (any distribution), `.deb` (Debian, Ubuntu) or `.rpm` (Fedora).
 
             Video Studio needs Node.js 18+, FFmpeg and git, and at least one signed-in AI tool (Claude Code, OpenCode, Codex, Gemini CLI, Cursor CLI, Qwen Code) or a running Ollama.
+          includeUpdaterJson: true
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Video Studio",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "identifier": "dev.videostudio.app",
   "build": {
     "frontendDist": "../ui"
@@ -50,6 +50,15 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDE4ODI4RTg4MUY1MDgxQ0YKUldUUGdWQWZpSTZDR0ZCRTUrcHFGOE5WVW0vcHBsVkFSdy96WVkrWCs5bEJhbjBFRisxSm9XNFQK",
+      "endpoints": [
+        "https://github.com/Derrick-Kello/video-studio/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

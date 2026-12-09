@@ -11,6 +11,15 @@
         ],
         "createdAt": "2026-12-07T13:54:07.559Z",
         "reason": "agent: #lib-image is hidden and gets its src from JS when a thumbnail is selected"
+      },
+      {
+        "rule": "design-system-font",
+        "value": "helvetica neue",
+        "files": [
+          "studio-template/ranking/Ranking.tsx"
+        ],
+        "createdAt": "2026-12-08T22:15:06.585Z",
+        "reason": "agent: Ranking.tsx renders video content in the trending ranking style, not app UI; DESIGN.md governs the app interface"
       }
     ]
   }

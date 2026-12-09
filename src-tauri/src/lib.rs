@@ -6,8 +6,10 @@ mod footage;
 mod proc;
 mod jobs;
 mod providers;
+mod ranking;
 mod resources;
 mod series;
+mod setup;
 mod timeline;
 mod workspace;
 
@@ -67,6 +69,34 @@ async fn info() -> Result<Value, String> {
 #[tauri::command]
 async fn agent_models(id: String) -> Result<Vec<String>, String> {
     blocking(move || Ok(providers::agent_models(&id))).await
+}
+
+#[tauri::command]
+fn installers() -> Vec<setup::Installer> {
+    setup::INSTALLERS.to_vec()
+}
+
+/// Runs an agent's official installer (from the fixed list in setup.rs), then picks up its new PATH.
+#[tauri::command]
+async fn install_agent(app: AppHandle, id: String) -> Result<(), String> {
+    let installer = setup::find(&id).ok_or("unknown tool")?;
+    let (program, args) = setup::install_command(installer, std::env::consts::OS)
+        .ok_or_else(|| format!("{} installs from its website on this computer: {}", installer.name, installer.docs))?;
+    proc::log(&app, format!("installing {}...", installer.name));
+    proc::run(&app, program, &args, &workspace::root(), &[]).await?;
+    // Installers add folders like ~/.local/bin to the shell profile; read it again so the new command is found.
+    proc::inherit_shell_path();
+    proc::log(&app, format!("{} installed. Sign in next, then it shows as ready.", installer.name));
+    Ok(())
+}
+
+/// Opens a terminal running the agent's sign-in command; signing in is interactive.
+#[tauri::command]
+fn signin_agent(id: String) -> Result<(), String> {
+    let installer = setup::find(&id).ok_or("unknown tool")?;
+    let command = installer.signin.ok_or("this tool needs no sign-in")?;
+    let (program, args) = setup::terminal_command(command, std::env::consts::OS);
+    std::process::Command::new(program).args(&args).spawn().map(|_| ()).map_err(|e| format!("could not open a terminal: {e}"))
 }
 
 #[tauri::command]
@@ -733,6 +763,200 @@ fn series_episodes(slug: String) -> Result<Value, String> {
     Ok(json!({ "episodes": series::episodes(&dir, &slug)?, "next": series::next_episode(&dir, &slug)? }))
 }
 
+/// Chat ids name a folder under ~/VideoStudio/chats, so only plain characters are allowed.
+fn chat_dir(id: &str) -> Result<std::path::PathBuf, String> {
+    if id.is_empty() || id.len() > 40 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err("bad chat id".into());
+    }
+    Ok(workspace::root().join("chats").join(id))
+}
+
+/// One chat message about a video: the picked agent does what the creator asks and replies. A changed video is
+/// saved as the next version (renders/chat-<id>-v<N>.mp4); the input is never overwritten.
+#[tauri::command]
+async fn chat_send(app: AppHandle, chat_id: String, video: String, message: String, history: Vec<providers::ChatTurn>, provider: Provider) -> Result<Value, String> {
+    let Provider::Cli { id, model, account } = provider else {
+        return Err("chat edits need a coding agent (Claude Code, OpenCode, Codex...); local Ollama models cannot run tools".into());
+    };
+    if message.trim().is_empty() {
+        return Err("type what you want done".into());
+    }
+    if !std::path::Path::new(&video).is_file() {
+        return Err(format!("{video} is missing; import the video again"));
+    }
+    let dir = chat_dir(&chat_id)?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let renders = workspace::renders_dir();
+    let prefix = format!("chat-{chat_id}-v");
+    let next = std::fs::read_dir(&renders).into_iter().flatten().flatten()
+        .filter_map(|e| e.file_name().to_str()?.strip_prefix(&prefix)?.strip_suffix(".mp4")?.parse::<u32>().ok())
+        .max().unwrap_or(0) + 1;
+    let out_rel = format!("renders/{prefix}{next}.mp4");
+    let brief = providers::chat_brief(&video, &out_rel, message.trim(), &history, &workspace::skill_index());
+
+    // The agent's final words become the chat reply; read them from this run's part of the transcript.
+    let activity = dir.join("activity.log");
+    let before = std::fs::metadata(&activity).map(|m| m.len()).unwrap_or(0) as usize;
+    let (result, limited) = run_agent(&app, &id, model.as_deref(), account, &brief, Some(activity.clone())).await;
+    if limited {
+        return Err(format!("{id} hit its usage limit. Pick another model or Claude account on Create and send the message again."));
+    }
+    let out = workspace::root().join(&out_rel);
+    let log = std::fs::read_to_string(&activity).unwrap_or_default();
+    let reply = log.get(before..).unwrap_or("").lines().filter_map(|l| l.strip_prefix("agent: ")).last().map(str::to_string);
+    match (result, reply) {
+        (Err(e), None) if !out.exists() => Err(e),
+        (_, reply) => Ok(json!({
+            "reply": reply.unwrap_or_else(|| if out.exists() { "Done.".into() } else { "I could not finish that; see the activity log.".into() }),
+            "video": out.exists().then(|| out.to_string_lossy().into_owned()),
+        })),
+    }
+}
+
+/// The app-owned Remotion entry for ranking videos, written fresh before every ranking render.
+const RANKING_FILES: &[(&str, &str)] = &[
+    ("src/ranking/index.ts", include_str!("../../studio-template/ranking/index.ts")),
+    ("src/ranking/Ranking.tsx", include_str!("../../studio-template/ranking/Ranking.tsx")),
+];
+
+/// A media file's length in seconds, from ffprobe. Blocking.
+fn probe_seconds(file: &str) -> Result<f64, String> {
+    let out = std::process::Command::new(tool("ffprobe")?)
+        .args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", file])
+        .output()
+        .map_err(|e| e.to_string())?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().map_err(|_| format!("could not read the length of {file}"))
+}
+
+/// Downloads one video from a link with yt-dlp into `dir` as `<name>.<ext>`. Returns (path, uploader, seconds). Blocking.
+fn ytdlp_download(url: &str, dir: &std::path::Path, name: &str) -> Result<(String, String, f64), String> {
+    let ytdlp = workspace::ensure_ytdlp()?;
+    let ffmpeg = tool("ffmpeg")?;
+    let mut args: Vec<String> = ["--no-playlist", "--no-progress", "-f", "bv*[height<=1920]+ba/b", "--merge-output-format", "mp4"].map(String::from).to_vec();
+    // YouTube now needs a JavaScript runtime to unlock its formats; Node is already a studio requirement.
+    if proc::which("node").is_some() {
+        args.extend(["--js-runtimes".into(), "node".into()]);
+    }
+    args.extend([
+        "--ffmpeg-location".into(),
+        ffmpeg,
+        "-o".into(),
+        dir.join(format!("{name}.%(ext)s")).to_string_lossy().into_owned(),
+        "--print".into(),
+        "after_move:%(filepath)s|%(uploader)s|%(duration)s".into(),
+        url.trim().to_string(),
+    ]);
+    let out = std::process::Command::new(&ytdlp).args(&args).output().map_err(|e| format!("could not start yt-dlp: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    match stdout.lines().rev().find_map(ranking::parse_download) {
+        Some((path, uploader, secs)) if out.status.success() => Ok((path.clone(), uploader, if secs > 0.0 { secs } else { probe_seconds(&path)? })),
+        _ => {
+            let err = String::from_utf8_lossy(&out.stderr);
+            Err(format!("could not download {url}: {}", err.lines().rev().find(|l| l.contains("ERROR")).unwrap_or("yt-dlp failed")))
+        }
+    }
+}
+
+/// Downloads a TikTok, YouTube or other video from its link into the Library.
+#[tauri::command]
+async fn download_link(app: AppHandle, url: String) -> Result<Generated, String> {
+    if !ranking::is_link(&url) {
+        return Err("paste a full link starting with https://".into());
+    }
+    proc::log(&app, format!("downloading {url}..."));
+    let name = format!("download-{}", now());
+    let (path, uploader, secs) = blocking(move || ytdlp_download(&url, &workspace::renders_dir(), &name)).await?;
+    proc::log(&app, format!("downloaded {secs:.0}s{}", if uploader.is_empty() { String::new() } else { format!(" from @{uploader}") }));
+    Ok(Generated { path })
+}
+
+/// Makes a ranking video: clips from links or files, a Pocket TTS line per rank, rendered by the app's own
+/// Remotion composition. No agent runs.
+#[tauri::command]
+async fn make_ranking(app: AppHandle, req: ranking::RankingRequest) -> Result<Generated, String> {
+    ranking::validate(&req)?;
+    let root = workspace::root();
+    let id = format!("ranking-{}", now());
+    let rel_dir = format!("public/ranking/{id}");
+    let dir = root.join(&rel_dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    if proc::which_in(&workspace::pocket_tts_bin(), "pocket-tts").is_none() {
+        workspace::install_pocket_tts(&app).await;
+    }
+    let tts = proc::which_in(&workspace::pocket_tts_bin(), "pocket-tts").ok_or("Pocket TTS is not installed; press Install or Update All in Setup")?;
+    let ffmpeg = tool("ffmpeg")?;
+
+    let (intro_line, lines) = ranking::voice_lines(&req);
+    let mut clips = vec![];
+    for (i, item) in req.items.iter().enumerate() {
+        let rank = i + 1;
+        let (source, credit, duration) = if ranking::is_link(&item.source) {
+            proc::log(&app, format!("#{rank}: downloading {}", item.source.trim()));
+            let (url, d) = (item.source.clone(), dir.clone());
+            let (path, uploader, secs) = blocking(move || ytdlp_download(&url, &d, &format!("raw-{rank}"))).await?;
+            (path, if uploader.is_empty() { String::new() } else { format!("@{uploader}") }, secs)
+        } else {
+            let path = item.source.trim().to_string();
+            if !std::path::Path::new(&path).is_file() {
+                return Err(format!("#{rank}: {path} is missing"));
+            }
+            let p2 = path.clone();
+            let secs = blocking(move || probe_seconds(&p2)).await?;
+            (path, String::new(), secs)
+        };
+        let (start, end) = ranking::clip_window(item.start, item.end, duration);
+        let clip = dir.join(format!("clip-{rank}.mp4"));
+        // Re-encode so every clip plays the same way in Remotion, whatever the site served.
+        let args = ["-hide_banner", "-loglevel", "error", "-y", "-ss", &format!("{start:.3}"), "-to", &format!("{end:.3}"), "-i", &source,
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", &clip.to_string_lossy()]
+            .map(String::from).to_vec();
+        proc::run(&app, &ffmpeg, &args, &root, &[]).await?;
+        let voice = dir.join(format!("voice-{rank}.wav"));
+        let say = ["generate", "--text", &lines[i], "--voice", &req.voice, "--output-path", &voice.to_string_lossy()].map(String::from).to_vec();
+        proc::run(&app, &tts, &say, &root, &[]).await?;
+        let v2 = voice.to_string_lossy().into_owned();
+        clips.push(ranking::Clip {
+            src: format!("{}/clip-{rank}.mp4", rel_dir.trim_start_matches("public/")),
+            seconds: end - start,
+            label: item.label.trim().to_string(),
+            credit,
+            voice: format!("{}/voice-{rank}.wav", rel_dir.trim_start_matches("public/")),
+            voice_seconds: blocking(move || probe_seconds(&v2)).await?,
+        });
+    }
+    let intro = dir.join("intro.wav");
+    let say = ["generate", "--text", &intro_line, "--voice", &req.voice, "--output-path", &intro.to_string_lossy()].map(String::from).to_vec();
+    proc::run(&app, &tts, &say, &root, &[]).await?;
+    let i2 = intro.to_string_lossy().into_owned();
+    let intro_seconds = blocking(move || probe_seconds(&i2)).await?;
+
+    for (rel, body) in RANKING_FILES {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+        std::fs::write(path, body).map_err(|e| e.to_string())?;
+    }
+    let props = ranking::props(&req.title, req.vertical, &format!("{}/intro.wav", rel_dir.trim_start_matches("public/")), intro_seconds, &clips);
+    let props_path = dir.join("props.json");
+    std::fs::write(&props_path, props.to_string()).map_err(|e| e.to_string())?;
+    ensure_npm(&app).await?;
+    let out_rel = format!("renders/{id}.mp4");
+    let args = ["remotion", "render", "src/ranking/index.ts", "Ranking", &out_rel, &format!("--props={}", props_path.to_string_lossy())].map(String::from).to_vec();
+    proc::run(&app, &tool("npx")?, &args, &root, &[]).await?;
+
+    // Credit every creator whose clip appears; the description is where YouTube and TikTok viewers look.
+    let credits: Vec<String> = clips.iter().filter(|c| !c.credit.is_empty()).map(|c| c.credit.clone()).collect();
+    let title: String = format!("Ranking {}", req.title.trim()).chars().take(100).collect();
+    let mut description = format!("{title}. Which one is your number 1?");
+    if !credits.is_empty() {
+        description += &format!("\n\nClips by: {}", credits.join(", "));
+    }
+    description += "\n\n#ranking #funny #shorts";
+    let out = root.join(&out_rel);
+    export::write(&out, &export::Meta { title, description, tags: vec!["ranking".into(), "funny".into(), "compilation".into()], privacy: "private".into(), ..Default::default() })?;
+    proc::log(&app, format!("ranking saved to {out_rel}"));
+    Ok(Generated { path: out.to_string_lossy().into() })
+}
+
 #[tauri::command]
 async fn clipforge_send(app: AppHandle, video: String, meta: export::Meta) -> Result<String, String> {
     let id = blocking(move || clipforge::send(std::path::Path::new(&video), &meta)).await?;
@@ -754,11 +978,16 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
             info,
             agent_models,
             install_skills,
             skills_all,
+            installers,
+            install_agent,
+            signin_agent,
             skill_toggle,
             skill_remove,
             skill_add_github,
@@ -773,6 +1002,9 @@ pub fn run() {
             video_meta,
             export_for_youtube,
             render_timeline,
+            download_link,
+            chat_send,
+            make_ranking,
             jobs_unfinished,
             job_continue,
             job_discard,
@@ -784,4 +1016,15 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Video Studio");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn chat_ids_cannot_leave_the_chats_folder() {
+        assert!(super::chat_dir("1765400000-ab12").unwrap().ends_with("chats/1765400000-ab12"));
+        for bad in ["", "../x", "a/b", "a b"] {
+            assert!(super::chat_dir(bad).is_err(), "{bad}");
+        }
+    }
 }

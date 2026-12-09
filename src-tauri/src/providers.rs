@@ -14,6 +14,7 @@ pub const AGENT_CLIS: &[(&str, &str, &str)] = &[
     ("gemini", "Gemini CLI", "gemini"),
     ("cursor", "Cursor CLI", "cursor-agent"),
     ("qwen", "Qwen Code", "qwen"),
+    ("antigravity", "Antigravity CLI", "agy"),
 ];
 
 #[derive(Serialize)]
@@ -91,6 +92,7 @@ pub fn agent_args(id: &str, prompt: &str, model: Option<&str>) -> Option<Vec<Str
         "codex" => ["exec", "--json", "-s", "workspace-write", "--skip-git-repo-check", prompt].map(String::from).to_vec(),
         "gemini" | "qwen" => vec!["-p".into(), prompt.into(), "--yolo".into()],
         "cursor" => vec!["-p".into(), prompt.into(), "--force".into()],
+        "antigravity" => ["-p", prompt, "--dangerously-skip-permissions", "--output-format", "stream-json"].map(String::from).to_vec(),
         _ => return None,
     };
     if let Some(m) = model.filter(|m| !m.trim().is_empty()) {
@@ -137,7 +139,10 @@ pub fn agent_brief(b: &Brief) -> String {
          Video skills are installed in .claude/skills (each folder has a SKILL.md). Read the idea and the style it asks for, \
          then choose the skills that fit best and combine them when that helps (for example one for the look, one for \
          narration or captions, Remotion or HyperFrames for rendering). Open each chosen SKILL.md and follow it. \
-         Say which skills you used and why. For sound, use the audio skills: earshot to make, pick and check sounds \
+         Say which skills you used and why. For any voiceover or narration, use Pocket TTS (installed, runs on the CPU): \
+         `pocket-tts generate --text \"...\" --voice alba --output-path voice.wav`, choosing one voice for the whole video \
+         (English: alba, marius, jean, anna, charles, eve, george, paul) and generating scene by scene; use it even when \
+         a skill suggests another TTS engine. For sound, use the audio skills: earshot to make, pick and check sounds \
          (its `earshot` command is installed), foley for free CC0 sound effects from the Openverse API, real-sfx to \
          place real recordings on the exact frame; check the final mix with earshot. Skip any skill that needs a paid \
          service or an API key that is not already set up on this machine, and use a free skill instead.\n\n\
@@ -153,6 +158,38 @@ pub fn agent_brief(b: &Brief) -> String {
         skills = b.skill_index,
         out = b.out_rel,
         spec = METADATA_SPEC,
+    )
+}
+
+/// One message in a chat about a video, for the brief's conversation history.
+#[derive(serde::Deserialize, Debug, Clone)]
+pub struct ChatTurn {
+    /// "user" or "agent"
+    pub role: String,
+    pub text: String,
+}
+
+/// The brief for one chat message about a video: what the creator asked, the conversation so far,
+/// and where a changed video goes (never over the input).
+pub fn chat_brief(video: &str, out_rel: &str, message: &str, history: &[ChatTurn], skill_index: &str) -> String {
+    // shortcut: only the last 12 turns travel, so very long chats lose their opening; summarise if that bites.
+    let past: Vec<String> = history.iter().rev().take(12).rev().map(|t| format!("{}: {}", if t.role == "user" { "Creator" } else { "You" }, t.text.trim())).collect();
+    let past = if past.is_empty() { "(this is the first message)".to_string() } else { past.join("\n") };
+    format!(
+        "You are a video editor working with a creator in a chat. You are in their video studio workspace (a Remotion \
+         project with ffmpeg, the pocket-tts voice and the earshot sound tools installed).\n\n\
+         The video you are working on: {video}\n\n\
+         The conversation so far:\n{past}\n\n\
+         The creator now says: {message}\n\n\
+         If they ask for a change, make it and write the new video to {out_rel} (create folders as needed). Never \
+         overwrite the video you were given. Keep everything they did not ask to change exactly as it is. Prefer \
+         ffmpeg for simple edits (trims, crops, speed, volume, format); use Remotion and the skills below for \
+         captions, graphics, titles and anything drawn. For narration use pocket-tts.\n\
+         If they only ask a question about the video, look at it (pull frames with ffmpeg, check sound with earshot), \
+         answer, and do not write a video.\n\
+         Finish with a short, plain reply to the creator: what you did or found, in two or three sentences.\n\n\
+         Installed skills:\n{skill_index}\n\
+         Work without asking questions; if something is unclear, choose the most likely meaning and say which."
     )
 }
 
@@ -247,6 +284,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn chat_brief_carries_the_request_history_and_output() {
+        let history = vec![
+            ChatTurn { role: "user".into(), text: "make it vertical".into() },
+            ChatTurn { role: "agent".into(), text: "Done, cropped to 9:16.".into() },
+        ];
+        let b = chat_brief("/v/in.mp4", "renders/chat-1-v2.mp4", "add captions", &history, "- remotion-captions: captions\n");
+        assert!(b.contains("The video you are working on: /v/in.mp4") && b.contains("renders/chat-1-v2.mp4"));
+        assert!(b.contains("Creator: make it vertical\nYou: Done, cropped to 9:16.") && b.contains("The creator now says: add captions"));
+        assert!(b.contains("Never overwrite the video you were given"));
+        assert!(chat_brief("a", "b", "c", &[], "").contains("(this is the first message)"));
+    }
+
+    #[test]
     fn thumbnail_brief_names_the_video_and_output() {
         let b = thumbnail_brief("# Thumbnail", "renders/v.mp4", "Black holes", "Resources: product.jpg");
         assert!(b.starts_with("# Thumbnail") && b.contains("renders/v.thumb.jpg") && b.contains("\"Black holes\"") && b.ends_with("Resources: product.jpg"));
@@ -274,6 +324,8 @@ mod tests {
         assert_eq!(agent_args("claude", "hi", Some(" ")).unwrap()[3..], ["--output-format", "stream-json", "--verbose"]);
         assert!(agent_args("nope", "hi", None).is_none());
         assert_eq!(agent_args("cursor", "hi", None).unwrap(), ["-p", "hi", "--force"]);
+        assert_eq!(agent_args("antigravity", "hi", Some("gemini-4")).unwrap()[..2], ["-p", "hi"]);
+        assert!(agent_args("antigravity", "hi", None).unwrap().contains(&"stream-json".to_string()));
     }
 
     #[test]
@@ -293,6 +345,7 @@ mod tests {
         assert!(b.contains("- onetake:") && b.contains("renders/x.mp4") && b.contains("--height=1920"));
         assert!(b.contains("# Short-form video") && b.contains("renders/x.youtube.json") && b.contains("renders/x.thumb.jpg"));
         assert!(b.contains("# Thumbnail rules"));
+        assert!(b.contains("pocket-tts generate"), "narration goes through Pocket TTS");
         assert!(!b.contains("short_clip"));
         brief.thumbnail_rules = None;
         brief.pick_short_clip = true;

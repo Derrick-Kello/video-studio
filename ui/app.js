@@ -700,6 +700,40 @@ $("#rk-voice").value = store.get("rkVoice", "alba");
 $("#rk-voice").onchange = () => store.set("rkVoice", $("#rk-voice").value);
 renderRanking();
 
+// ---------- clips (from ClipForge): the best moments of a long video as shorts ----------
+function renderClips(clips) {
+  $("#cl-results").hidden = !clips.length;
+  $("#cl-results").replaceChildren(...clips.map((c, i) => {
+    const play = el("button", { type: "button", className: "cl-play", ariaLabel: `Play clip ${i + 1}` },
+      el("span", { className: "rk-rank", textContent: String(c.score), title: "Score out of 100" }),
+      el("span", { className: "cl-title", textContent: `${i + 1}. ${c.title}` }),
+      el("span", { className: "rk-src", textContent: `${c.moment}, ${Math.round(c.start)}s to ${Math.round(c.end)}s. ${c.rationale}` }));
+    play.onclick = () => showVideo($("#cl-preview"), $("#cl-empty"), c.path, true);
+    return el("li", {}, play);
+  }));
+}
+
+$("#clips-form").onsubmit = (e) => {
+  e.preventDefault();
+  const source = $("#cl-source").value.trim();
+  const [min, max] = $("#cl-length").value.split("-").map(Number);
+  const req = { source, goal: $("#cl-goal").value, count: Number($("#cl-count").value), min, max, framing: $("#cl-framing").value };
+  for (const k of ["goal", "count", "length", "framing"]) store.set("cl-" + k, $("#cl-" + k).value);
+  quiet(task("Finding clips", async () => {
+    const out = await invoke("find_clips", { req });
+    if (out.note) log(out.note);
+    store.set("cl-last", out.clips);
+    renderClips(out.clips);
+    if (out.clips[0]) showVideo($("#cl-preview"), $("#cl-empty"), out.clips[0].path, true);
+  }, "Finding clips"));
+};
+$("#cl-file").onclick = async () => {
+  const picked = await dialog.open({ title: "Choose a long video", filters: [{ name: "Video", extensions: ["mp4", "mov", "m4v", "webm", "mkv"] }] });
+  if (picked) $("#cl-source").value = picked;
+};
+for (const k of ["goal", "count", "length", "framing"]) $("#cl-" + k).value = store.get("cl-" + k, $("#cl-" + k).value);
+renderClips(store.get("cl-last", []));
+
 // Library: download a video from its link.
 $("#dl-btn").onclick = () => {
   const url = $("#dl-link").value.trim();

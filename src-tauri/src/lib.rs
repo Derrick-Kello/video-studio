@@ -1,5 +1,6 @@
 mod agent_log;
 mod clipforge;
+mod clips;
 mod export;
 mod ffmpeg;
 mod footage;
@@ -957,6 +958,110 @@ async fn make_ranking(app: AppHandle, req: ranking::RankingRequest) -> Result<Ge
     Ok(Generated { path: out.to_string_lossy().into() })
 }
 
+/// The app-owned Remotion entry and transcriber for Clips, written fresh before every run.
+const CLIP_FILES: &[(&str, &str)] = &[
+    ("src/clips/index.ts", include_str!("../../studio-template/clips/index.ts")),
+    ("src/clips/Clip.tsx", include_str!("../../studio-template/clips/Clip.tsx")),
+    ("scripts-app/transcribe.mjs", include_str!("../../studio-template/clips/transcribe.mjs")),
+];
+
+/// Installs Remotion's whisper.cpp helper at the same version as Remotion, saved so later installs keep it.
+async fn ensure_whisper(app: &AppHandle) -> Result<(), String> {
+    ensure_npm(app).await?;
+    let root = workspace::root();
+    if root.join("node_modules/@remotion/install-whisper-cpp").exists() {
+        return Ok(());
+    }
+    let pkg = std::fs::read_to_string(root.join("node_modules/remotion/package.json")).map_err(|e| e.to_string())?;
+    let version = serde_json::from_str::<Value>(&pkg).ok().and_then(|v| v["version"].as_str().map(str::to_string)).ok_or("could not read the Remotion version")?;
+    let args = ["install", "--no-fund", "--no-audit", &format!("@remotion/install-whisper-cpp@{version}")].map(String::from).to_vec();
+    proc::run(app, &tool("npm")?, &args, &root, &[]).await
+}
+
+/// Clips (from ClipForge): transcribes a long video on this computer, scores every window for hook, energy,
+/// pacing and the goal, then renders the best ones as captioned 9:16 shorts with titles and hashtags.
+#[tauri::command]
+async fn find_clips(app: AppHandle, req: clips::ClipsRequest) -> Result<Value, String> {
+    clips::validate(&req)?;
+    let root = workspace::root();
+    let id = format!("clips-{}", now());
+    let rel_dir = format!("public/clips/{id}");
+    let dir = root.join(&rel_dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let ffmpeg = tool("ffmpeg")?;
+
+    let source = if ranking::is_link(&req.source) {
+        proc::log(&app, format!("downloading {}", req.source.trim()));
+        let (url, d) = (req.source.clone(), dir.clone());
+        blocking(move || ytdlp_download(&url, &d, "source")).await?.0
+    } else {
+        let path = req.source.trim().to_string();
+        if !std::path::Path::new(&path).is_file() {
+            return Err(format!("{path} is missing"));
+        }
+        path
+    };
+
+    for (rel, body) in CLIP_FILES {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+        std::fs::write(path, body).map_err(|e| e.to_string())?;
+    }
+    let wav = dir.join("audio.wav");
+    let args = ["-hide_banner", "-loglevel", "error", "-y", "-i", &source, "-vn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", &wav.to_string_lossy()].map(String::from).to_vec();
+    proc::run(&app, &ffmpeg, &args, &root, &[]).await?;
+    ensure_whisper(&app).await?;
+    if !root.join(".tools/whisper").exists() {
+        proc::log(&app, "first run: building whisper.cpp and downloading its model, this takes a few minutes");
+    }
+    let words_path = dir.join("words.json");
+    let args = ["scripts-app/transcribe.mjs".into(), wav.to_string_lossy().into_owned(), words_path.to_string_lossy().into_owned()];
+    proc::run(&app, &tool("node")?, &args, &root, &[]).await?;
+    let words: Vec<clips::Segment> = serde_json::from_str(&std::fs::read_to_string(&words_path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let sentences = clips::sentences(&words);
+    let candidates = clips::detect(&sentences, req.min, req.max, &req.goal, 20);
+    let (picked, note) = clips::select(&candidates, req.count, &sentences, req.min, req.max);
+    if picked.is_empty() {
+        return Err(note.unwrap_or_else(|| "no clip scored high enough; try a longer video or another goal".into()));
+    }
+    proc::log(&app, format!("found {} clips in {} sentences", picked.len(), sentences.len()));
+
+    ensure_npm(&app).await?;
+    let mut out = vec![];
+    for (i, c) in picked.iter().enumerate() {
+        let n = i + 1;
+        let cut = dir.join(format!("clip-{n}.mp4"));
+        let args = ["-hide_banner", "-loglevel", "error", "-y", "-ss", &format!("{:.3}", c.start), "-to", &format!("{:.3}", c.end), "-i", &source,
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", &cut.to_string_lossy()]
+            .map(String::from).to_vec();
+        proc::run(&app, &ffmpeg, &args, &root, &[]).await?;
+        let props = json!({
+            "src": format!("{}/clip-{n}.mp4", rel_dir.trim_start_matches("public/")),
+            "seconds": c.end - c.start,
+            "vertical": true,
+            "framing": req.framing,
+            "captions": clips::caption_chunks(&words, c.start, c.end),
+        });
+        let props_path = dir.join(format!("props-{n}.json"));
+        std::fs::write(&props_path, props.to_string()).map_err(|e| e.to_string())?;
+        let out_rel = format!("renders/{id}-{n}.mp4");
+        let args = ["remotion", "render", "src/clips/index.ts", "Clip", &out_rel, &format!("--props={}", props_path.to_string_lossy())].map(String::from).to_vec();
+        proc::run(&app, &tool("npx")?, &args, &root, &[]).await?;
+        let video = root.join(&out_rel);
+        // Quality check: the render must exist and run the clip's full length.
+        let v2 = video.to_string_lossy().into_owned();
+        let secs = blocking(move || probe_seconds(&v2)).await?;
+        if (secs - (c.end - c.start)).abs() > 1.5 {
+            proc::log(&app, format!("clip {n}: rendered {secs:.1}s, expected {:.1}s", c.end - c.start));
+        }
+        let (title, description, tags) = clips::metadata(c);
+        export::write(&video, &export::Meta { title: title.clone(), description, tags, privacy: "private".into(), ..Default::default() })?;
+        proc::log(&app, format!("clip {n} saved to {out_rel} (score {})", c.score));
+        out.push(json!({ "path": video, "title": title, "score": c.score, "moment": c.moment, "hook": c.hook, "rationale": c.rationale, "start": c.start, "end": c.end }));
+    }
+    Ok(json!({ "clips": out, "note": note }))
+}
+
 #[tauri::command]
 async fn clipforge_send(app: AppHandle, video: String, meta: export::Meta) -> Result<String, String> {
     let id = blocking(move || clipforge::send(std::path::Path::new(&video), &meta)).await?;
@@ -1005,6 +1110,7 @@ pub fn run() {
             download_link,
             chat_send,
             make_ranking,
+            find_clips,
             jobs_unfinished,
             job_continue,
             job_discard,

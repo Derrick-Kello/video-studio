@@ -287,6 +287,15 @@ button.small { height: 24px; font-size: 12px; }
 .rk-fields { grid-column: 2; display: grid; grid-template-columns: 1fr 64px 64px; gap: 6px; }
 .rk-fields input { height: 26px; font-size: 12px; min-width: 0; }
 .rk-buttons { grid-column: 3; grid-row: 1 / span 2; display: flex; gap: 2px; }
+.cl-list { padding: 0; list-style: none; }
+.cl-list li { box-shadow: inset 0 -0.5px 0 var(--sep); }
+.cl-list li:last-child { box-shadow: none; }
+.cl-play { all: unset; box-sizing: border-box; width: 100%; display: grid; grid-template-columns: 36px 1fr; gap: 4px 10px; align-items: center; padding: 10px 12px; cursor: pointer; border-radius: inherit; }
+.cl-play:hover { background: var(--fill-hover); }
+.cl-play:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cl-play .rk-src { white-space: normal; }
+.clips-fields .row > input, .clips-fields .row > select { width: 62%; }
+.cl-title { font-weight: 600; font-size: 13px; }
 .dl-link { width: 260px; }
 
 /* Create mode and footage editing */

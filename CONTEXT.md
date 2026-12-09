@@ -1,20 +1,14 @@
 # Video Studio context
 
-Desktop AI video studio (Rust + Tauri 2, plain HTML/CSS/JS UI). Signed-in agent CLIs (Claude Code, OpenCode, Codex, Gemini, Cursor, Qwen) or local Ollama make videos in a Remotion workspace at `~/VideoStudio` with ~49 skills. No API keys (user rule). Apple futuristic UI (pinned). Repo: github.com/Derrick-Kello/video-studio (private), releases v0.1.0 and v0.2.0 built by `.github/workflows/release.yml` on `v*` tags.
+Desktop AI video studio (Rust + Tauri 2, plain HTML/CSS/JS UI). Signed-in agent CLIs (Claude Code, OpenCode, Codex, Gemini, Cursor, Qwen) or local Ollama make videos in a Remotion workspace at `~/VideoStudio` with ~49 skills. No API keys (user rule). Apple futuristic UI (pinned). Repo: github.com/Derrick-Kello/video-studio (private), releases v0.1.0 to v0.4.0 built by `.github/workflows/release.yml` on `v*` tags.
 
 ## Current work
 
-**Goal.** (1) In-app updates, (2) install and sign-in guides for agents, (3) Antigravity CLI as an agent, (4) fold the ClipForge app (`~/Developer/Clipper`, Swift, 60 files, ~11k lines) into Video Studio without changing existing features.
+**Goal.** Fold the ClipForge app (`~/Developer/Clipper`, Swift) into Video Studio without changing existing features. v0.3.0 (updates, agent setup, Antigravity) is released.
 
-**Done (uncommitted, with Chat, Ranking, yt-dlp, Pocket TTS, earshot).**
-- Antigravity: `providers.rs` agent `antigravity` (`agy -p ... --dangerously-skip-permissions --output-format stream-json`), `agent_log.rs` reads its `{"event": ...}` stream. Tested.
-- `setup.rs`: fixed installer catalogue per agent (unix/windows command, sign-in command, docs), `install_command`, `terminal_command`. Commands `installers`, `install_agent`, `signin_agent` in `lib.rs`; Setup "Coding Agents" list now has Install / Get It / Sign In / Docs. Antigravity's unix install URL `https://antigravity.google/cli/install.sh` is unverified.
-- Updates: `tauri-plugin-updater` + `tauri-plugin-process`, `createUpdaterArtifacts`, pubkey and endpoint `releases/latest/download/latest.json` in `tauri.conf.json`, capabilities, workflow env + `includeUpdaterJson`. Key at `~/.tauri/video-studio.key` (no password), GitHub secret `TAURI_SIGNING_PRIVATE_KEY` set. Sidebar `#update-card` from `checkForUpdate()`. Repo is private, so updates only work once releases are public.
-- Signed release build running; install it to /Applications when it finishes.
+**Done, slice 1: clipping (uncommitted).** Its own sidebar page, Clips (`#view-clips`, user asked for it apart from Create): link or file, goal, count, length, framing; results list with score, moment and rationale, last run kept in localStorage. `find_clips` in `lib.rs` downloads (yt-dlp) or reads the file, extracts 16 kHz mono audio, installs `@remotion/install-whisper-cpp` at the Remotion version (saved), runs `scripts-app/transcribe.mjs` (whisper.cpp in `.tools/whisper`, word-level), then `clips::sentences` -> `detect` -> `select`, cuts each clip with ffmpeg, renders `src/clips/index.ts` `Clip` at 9:16 with word-timed captions, checks the length, and writes `.youtube.json` metadata. Unlike ClipForge, loudness is not measured. Tests pass; the Clip composition rendered correctly by hand. The full `find_clips` run has not been tried inside the app yet.
 
-**ClipForge port plan (not started).** Map: VideoIngestion -> `ytdlp_download`/import; AudioExtraction + Transcription (Apple SpeechAnalyzer) -> whisper.cpp via Remotion's installer or ffmpeg + a local model; MomentDetection/ClipScoring/ClipSelection/QualityControl (~740 lines of pure logic) -> new `clips.rs` with tests; VideoRendering/ClipExporter -> `ffmpeg::fit_args` + Remotion captions; MetadataGeneration -> `export::Meta`; YouTube OAuth/upload/library and TikTok Content Posting API -> new `youtube.rs`/`tiktok.rs` (client ids from the user's own apps, tokens in the OS keychain); PostingStore queue/schedule -> `jobs`-style JSON store. UI: a new "Clips" sidebar page (new job, progress, review with scores, library, posting). Ship in slices: clipping first, then YouTube posting, then TikTok, then scheduling. Ask the user whether to delegate slices to helpers.
-
-**Next.** Install the signed build; ask the user to approve commit, push and a v0.3.0 release (the first release with `latest.json`); start the ClipForge port.
+**Next.** Rebuild the signed app and install it (check it is idle first). Try Clips end to end. Then slice 2 (YouTube OAuth posting from ClipForge YouTubeAuth/Uploader, tokens in the keychain), slice 3 (TikTok), slice 4 (scheduling queue). Ask before commit, push or release.
 
 ## Files
 
@@ -27,6 +21,8 @@ Desktop AI video studio (Rust + Tauri 2, plain HTML/CSS/JS UI). Signed-in agent 
 - `src-tauri/src/setup.rs` agent installer catalogue, install and sign-in terminal commands
 - `src-tauri/src/ranking.rs` ranking videos: validation, voice lines, clip windows, yt-dlp output, countdown props
 - `studio-template/ranking/{index.ts,Ranking.tsx}` app-owned Remotion composition for ranking videos
+- `src-tauri/src/clips.rs` Clips (ported from ClipForge): request validation, transcript sentences, moment scoring and selection, caption chunks, metadata
+- `studio-template/clips/{index.ts,Clip.tsx,transcribe.mjs}` app-owned 9:16 captioned clip composition and the whisper.cpp transcriber
 - `src-tauri/src/workspace.rs` also installs Pocket TTS and earshot (python3.13 + extras) for agents
 - `src-tauri/src/{export,clipforge,series,resources,timeline,ffmpeg,proc}.rs` export, ClipForge hand-off, series, attachments, timeline render, edits, process runner
 - `studio-template/prompts/*.md` long-form, short-form, thumbnail, series, footage-edit templates

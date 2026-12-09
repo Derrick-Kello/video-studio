@@ -28,6 +28,7 @@
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
     <symbol id="i-create" viewBox="0 0 24 24"><path d="M12 3.5 13.9 9 19.5 11 13.9 13 12 18.5 10.1 13 4.5 11 10.1 9Z"/><path d="M19 3v3M17.5 4.5h3"/></symbol>
+    <symbol id="i-clips" viewBox="0 0 24 24"><rect x="3" y="4" width="11" height="16" rx="2.5"/><path d="M17.5 7v10M20.5 9v6"/><path d="m7.5 10 3 2-3 2Z"/></symbol>
     <symbol id="i-library" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9.5 4.5 2.5-4.5 2.5Z"/></symbol>
     <symbol id="i-series" viewBox="0 0 24 24"><rect x="3" y="8" width="13" height="11" rx="2.5"/><path d="M7 5h10.5A2.5 2.5 0 0 1 20 7.5V15"/><path d="m8.5 11.2 3.5 2.3-3.5 2.3Z"/></symbol>
     <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4.5 6.5A2.5 2.5 0 0 1 7 4h10a2.5 2.5 0 0 1 2.5 2.5v7A2.5 2.5 0 0 1 17 16H10l-4.5 3.5V16A2.5 2.5 0 0 1 4.5 13.5Z"/><path d="M8.5 9h7M8.5 12h4.5"/></symbol>
@@ -48,6 +49,7 @@
     <span class="tab-pill no-motion" id="tab-pill" aria-hidden="true"></span>
     <p class="side-heading">Studio</p>
     <button class="tab is-active" data-view="create"><svg class="icon"><use href="#i-create"/></svg>Create<span class="tab-badge" id="jobs-badge" hidden></span></button>
+    <button class="tab" data-view="clips"><svg class="icon"><use href="#i-clips"/></svg>Clips</button>
     <button class="tab" data-view="series"><svg class="icon"><use href="#i-series"/></svg>Series</button>
     <button class="tab" data-view="library"><svg class="icon"><use href="#i-library"/></svg>Library</button>
     <button class="tab" data-view="chat"><svg class="icon"><use href="#i-chat"/></svg>Chat</button>
@@ -225,6 +227,52 @@
                 <button type="button" id="render-btn" data-busy>Render Scene</button>
               </div>
             </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Clips (from ClipForge) -->
+      <section class="view" id="view-clips" aria-labelledby="h-clips">
+        <header class="page-head">
+          <h1 id="h-clips">Clips</h1>
+          <p>Turn a long video into shorts: the best moments, captioned and framed for Shorts, TikTok and Reels.</p>
+        </header>
+        <div class="grid">
+          <form class="span-5 form" id="clips-form">
+            <div class="group clips-fields">
+              <label class="row">Video <input id="cl-source" required placeholder="YouTube link or a file" /></label>
+              <div class="row"><span class="hint">Or a video on this computer</span><button type="button" class="small" id="cl-file">Choose File</button></div>
+            </div>
+            <div class="group clips-fields">
+              <label class="row">Goal
+                <select id="cl-goal">
+                  <option value="viral">Viral</option><option value="funny">Funny</option><option value="insightful">Insightful</option>
+                  <option value="emotional">Emotional</option><option value="educational">Educational</option><option value="product">Product</option>
+                </select>
+              </label>
+              <label class="row">Clips
+                <select id="cl-count"><option>1</option><option>2</option><option selected>3</option><option>5</option><option>8</option><option>10</option></select>
+              </label>
+              <label class="row">Length
+                <select id="cl-length"><option value="15-30">15 to 30 seconds</option><option value="20-60" selected>20 to 60 seconds</option><option value="30-90">30 to 90 seconds</option></select>
+              </label>
+              <label class="row">Framing
+                <select id="cl-framing"><option value="fill">Fill, crop to 9:16</option><option value="fit">Fit, whole frame over a blur</option></select>
+              </label>
+            </div>
+            <p class="hint pad">Runs on this computer with no agent: whisper.cpp transcribes the video, every stretch is scored on its hook, energy, pacing and your goal, and the best ones render as captioned 9:16 shorts with titles and hashtags. The first run builds whisper.cpp and takes a few extra minutes.</p>
+            <div class="actions"><button class="primary large" type="submit" data-busy>Find Clips</button></div>
+          </form>
+
+          <div class="span-7 stack">
+            <div class="screen">
+              <video id="cl-preview" controls hidden></video>
+              <div class="screen-empty" id="cl-empty">
+                <svg class="icon icon-lg"><use href="#i-clips"/></svg>
+                <p><b>Your clips play here</b>Paste a link or choose a file, then press Find Clips. Every clip also lands in the Library with its title and hashtags.</p>
+              </div>
+            </div>
+            <ol class="group cl-list" id="cl-results" aria-label="Clips found" hidden></ol>
           </div>
         </div>
       </section>

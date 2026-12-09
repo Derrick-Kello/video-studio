@@ -41,6 +41,7 @@
     <symbol id="i-close" viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
     <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
   </svg>
 
@@ -359,37 +360,66 @@
       </section>
 
       <!-- Chat -->
-      <section class="view" id="view-chat" aria-labelledby="h-chat">
+      <section class="view" id="view-chat" data-mode="edit" aria-labelledby="h-chat">
         <header class="page-head with-actions">
           <div>
             <h1 id="h-chat">Chat</h1>
-            <p>Bring a video and tell the agent what to do with it. Each change is saved as a new version.</p>
+            <p id="chat-lede">Bring a video and tell the agent what to do with it. Each change is saved as a new version.</p>
           </div>
           <div class="actions">
-            <select id="chat-pick" aria-label="Video from the Library"></select>
-            <button type="button" id="chat-use">Use</button>
-            <button type="button" id="chat-import">Import Video</button>
+            <div class="segmented chat-mode" role="radiogroup" aria-label="Chat mode">
+              <label><input type="radio" name="chat-mode" value="edit" checked />Edit a Video</label>
+              <label><input type="radio" name="chat-mode" value="plan" />Plan a Video</label>
+            </div>
             <button type="button" class="plain" id="chat-new">New Chat</button>
           </div>
         </header>
         <div class="grid">
-          <div class="span-7 stack">
-            <div class="screen">
-              <video id="chat-video" controls hidden></video>
-              <div class="screen-empty" id="chat-empty">
-                <svg class="icon icon-lg"><use href="#i-chat"/></svg>
-                <p><b>No video yet</b>Import one or pick it from the Library above, then ask for anything: trims, captions, a vertical cut, a voiceover, or a question about it.</p>
+          <div class="span-7 chat-stage">
+            <div class="stack chat-pane" id="chat-edit-pane">
+              <div class="screen">
+                <video id="chat-video" controls hidden></video>
+                <div class="screen-empty" id="chat-empty">
+                  <svg class="icon icon-lg"><use href="#i-chat"/></svg>
+                  <p><b>No video yet</b>Pick one from the Library or import a file, then ask for anything: trims, captions, a vertical cut, a voiceover, or a question about it.</p>
+                </div>
+              </div>
+              <div class="chat-source">
+                <div class="chat-versions" id="chat-versions" role="group" aria-label="Versions"></div>
+                <div class="actions">
+                  <select id="chat-pick" aria-label="Video from the Library"></select>
+                  <button type="button" id="chat-use">Open</button>
+                  <button type="button" id="chat-import">Import Video</button>
+                </div>
               </div>
             </div>
-            <div class="chat-versions" id="chat-versions" role="group" aria-label="Versions"></div>
+
+            <div class="chat-pane plan-sheet" id="chat-plan-pane" hidden>
+              <ol class="plan-steps" id="plan-steps" aria-label="Research progress">
+                <li><span class="plan-dot"><svg class="icon"><use href="#i-check"/></svg></span>Search YouTube</li>
+                <li><span class="plan-dot"><svg class="icon"><use href="#i-check"/></svg></span>Study videos</li>
+                <li><span class="plan-dot"><svg class="icon"><use href="#i-check"/></svg></span>Check licenses</li>
+                <li><span class="plan-dot"><svg class="icon"><use href="#i-check"/></svg></span>Write plan</li>
+              </ol>
+              <p class="plan-now" id="plan-now" aria-live="polite"></p>
+              <article class="plan-body" id="plan-body"></article>
+              <div class="plan-actions" id="plan-actions" hidden>
+                <p class="hint" id="plan-file"></p>
+                <div class="actions">
+                  <button type="button" id="plan-copy">Copy</button>
+                  <button type="button" class="primary" id="plan-use">Use in Create</button>
+                </div>
+              </div>
+            </div>
           </div>
+
           <div class="span-5 chat-panel">
             <ol class="chat-log" id="chat-log" aria-live="polite"></ol>
-            <form class="chat-input" id="chat-form">
-              <textarea id="chat-msg" rows="3" placeholder="Cut the first 10 seconds, add captions, and make it vertical for TikTok" aria-label="Message"></textarea>
-              <div class="actions">
-                <p class="hint" id="chat-agent"></p>
-                <button class="primary" data-busy>Send</button>
+            <form class="composer" id="chat-form">
+              <textarea id="chat-msg" rows="2" aria-label="Message"></textarea>
+              <div class="composer-bar">
+                <button type="button" class="composer-agent" id="chat-agent" title="Change the agent on Create"></button>
+                <button class="primary composer-send" id="chat-send" aria-label="Send" disabled><svg class="icon"><use href="#i-send"/></svg></button>
               </div>
             </form>
           </div>

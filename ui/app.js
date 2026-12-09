@@ -85,6 +85,44 @@ const making = (() => {
   };
 })();
 
+// The research tracker: real agent activity lights the steps up in order.
+const planTrack = (() => {
+  let step = -1, active = false;
+  const short = (t, n = 110) => (t.length > n ? t.slice(0, n - 1) + "..." : t);
+  const set = (i, detail) => {
+    if (!active) return;
+    if (i > step) {
+      step = i;
+      $$("#plan-steps li").forEach((li, n) => { li.classList.toggle("is-done", n < i); li.classList.toggle("is-now", n === i); });
+    }
+    if (detail) {
+      $("#plan-now").textContent = detail;
+      morph($("#plan-now"));
+      const w = $("#chat-log .working .working-detail");
+      if (w) { w.textContent = detail; morph(w); }
+    }
+  };
+  return {
+    start() { active = true; step = -1; $("#chat-plan-pane").classList.add("is-researching"); set(0, "Reading your request"); },
+    stop(ok) {
+      active = false;
+      $("#chat-plan-pane").classList.remove("is-researching");
+      $$("#plan-steps li").forEach((li) => { li.classList.toggle("is-done", ok); li.classList.remove("is-now"); });
+      $("#plan-now").textContent = "";
+    },
+    feed(line) {
+      if (!active) return;
+      let m;
+      if (/^\$ .*%\(license\)s/.test(line)) set(2, "Checking which videos are free to reuse");
+      else if (/^\$ .*yt-dlp.*search_query|^skill: (search-youtube|yt-viral)/.test(line)) set(0, "Searching YouTube for what already works");
+      else if (/^\$ .*yt-dlp.* -o |^\$ .*(ffmpeg|ffprobe)|^skill: (extract-frames|reverse-any-video|style-sampling)/.test(line)) set(1, "Studying the reference videos");
+      else if (/^write: .*plan-\d+\.md/.test(line)) set(3, "Writing the plan");
+      else if ((m = line.match(/^skill: (\S+)/))) set(step, `Using the ${m[1]} skill`);
+      else if ((m = line.match(/^agent: (.+)/s))) set(step, short(m[1].split("\n")[0]));
+    },
+  };
+})();
+
 // Each line gets a kind from its prefix so skills, commands, agent messages and errors read apart.
 const lineKind = (l) =>
   l.startsWith("skill: ") || l.startsWith("skills used:") || / skills on offer: /.test(l) ? "skill"
@@ -95,6 +133,7 @@ const lineKind = (l) =>
   : /^(agent started|agent finished|episode \d)/.test(l) ? "step" : "";
 function log(line) {
   making.feed(line);
+  planTrack.feed(line);
   const atBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40;
   logEl.append(el("span", { className: "ln " + lineKind(line), textContent: line + "\n" }));
   while (logEl.childElementCount > 4000) logEl.firstElementChild.remove();
@@ -557,15 +596,134 @@ listen("tauri://drag-drop", (e) => {
 
 renderAttached();
 
-// ---------- chat: ask the agent to do something with a video ----------
-const newChat = () => ({ id: `${Math.floor(Date.now() / 1000)}-${Math.random().toString(36).slice(2, 6)}`, versions: [], current: 0, messages: [] });
+// ---------- chat: edit a video with the agent, or plan a new one ----------
+const newChat = () => ({ id: `${Math.floor(Date.now() / 1000)}-${Math.random().toString(36).slice(2, 6)}`, versions: [], current: 0, messages: [], plan: null });
 let chat = store.get("chat", null) || newChat();
 chat.messages = chat.messages.filter((m) => !m.working); // a reply that was still running when the app closed
 const saveChat = () => store.set("chat", chat);
 const verName = (i) => (i === 0 ? "Original" : "v" + i);
+const chatMode = () => $("input[name=chat-mode]:checked")?.value || "edit";
+let chatBusy = false;
+let shownMessages = chat.messages.length; // only bubbles added after this animate in
+
+const PLAN_PROMPTS = [
+  "Plan a video on why AI motion graphics look cheap, and how to beat the top videos on it",
+  "Find what is working in the AI tools niche this month and plan my next video",
+  "Plan a 60 second Short about black holes using Creative Commons space footage",
+];
+
+// Renders the agent's Markdown plan as DOM (text only, never HTML): headings, lists, quotes, paragraphs,
+// **bold**, `code` and [links](https://...).
+function planDom(md) {
+  const inline = (text) => {
+    const out = [];
+    const re = /\*\*(.+?)\*\*|`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|(https?:\/\/[^\s)]+)/g;
+    let last = 0, m;
+    while ((m = re.exec(text))) {
+      out.push(text.slice(last, m.index));
+      if (m[1]) out.push(el("strong", { textContent: m[1] }));
+      else if (m[2]) out.push(el("code", { textContent: m[2] }));
+      else {
+        const href = m[4] || m[5];
+        const a = el("a", { href, textContent: m[3] || href });
+        a.onclick = (e) => { e.preventDefault(); opener.openUrl(href); };
+        out.push(a);
+      }
+      last = re.lastIndex;
+    }
+    out.push(text.slice(last));
+    return out;
+  };
+  const nodes = [];
+  let list = null, para = [];
+  const flush = () => {
+    if (para.length) nodes.push(el("p", {}, ...inline(para.join(" "))));
+    para = [];
+  };
+  for (const raw of md.split("\n")) {
+    const line = raw.trim();
+    let m;
+    if (!line) { flush(); list = null; continue; }
+    if ((m = line.match(/^(#{1,4})\s+(.*)/))) {
+      flush(); list = null;
+      nodes.push(el(m[1].length <= 1 ? "h2" : m[1].length === 2 ? "h3" : "h4", {}, ...inline(m[2])));
+    } else if ((m = line.match(/^([-*+]|\d+[.)])\s+(.*)/))) {
+      flush();
+      const tag = /\d/.test(m[1]) ? "ol" : "ul";
+      if (!list || list.tagName.toLowerCase() !== tag) nodes.push((list = el(tag)));
+      list.append(el("li", {}, ...inline(m[2])));
+    } else if ((m = line.match(/^>\s?(.*)/))) {
+      flush(); list = null;
+      nodes.push(el("blockquote", {}, ...inline(m[1])));
+    } else if (/^(-{3,}|\*{3,})$/.test(line)) {
+      flush(); list = null;
+    } else {
+      list = null;
+      para.push(line);
+    }
+  }
+  flush();
+  return nodes;
+}
+
+function renderPlanPane() {
+  const body = $("#plan-body");
+  $("#plan-actions").hidden = !chat.plan;
+  if (chat.plan) {
+    if (body.dataset.plan !== chat.plan.text) {
+      body.dataset.plan = chat.plan.text;
+      body.replaceChildren(...planDom(chat.plan.text));
+      body.scrollTop = 0;
+    }
+    $("#plan-file").textContent = "Saved as " + chat.plan.file;
+    return;
+  }
+  delete body.dataset.plan;
+  const chip = (t) => {
+    const b = el("button", { type: "button", className: "plan-prompt", textContent: t });
+    b.onclick = () => { $("#chat-msg").value = t; syncSend(); $("#chat-msg").focus(); };
+    return b;
+  };
+  body.replaceChildren(
+    el("div", { className: "plan-empty" },
+      el("h2", { textContent: "Research first, then make it" }),
+      el("p", { textContent: "Name a topic, paste links, or open one of your videos in Edit for context. The agent searches YouTube, studies the videos that beat their own channel, downloads references, checks which footage is free to reuse, and writes a plan with titles, hooks, a script and a Shorts cut." }),
+      el("div", { className: "plan-prompts" }, ...PLAN_PROMPTS.map(chip))));
+}
+
+function renderChatMode() {
+  const plan = chatMode() === "plan";
+  const view = $("#view-chat");
+  if (view.dataset.mode === (plan ? "plan" : "edit")) return;
+  view.dataset.mode = plan ? "plan" : "edit";
+  $("#chat-edit-pane").hidden = plan;
+  $("#chat-plan-pane").hidden = !plan;
+  replay(plan ? $("#chat-plan-pane") : $("#chat-edit-pane"), "pane-in");
+  $("#chat-lede").textContent = plan
+    ? "Research what works on YouTube, then plan a better video to make in Create."
+    : "Bring a video and tell the agent what to do with it. Each change is saved as a new version.";
+  morph($("#chat-lede"));
+  $("#chat-msg").placeholder = plan
+    ? "What should the next video be about?"
+    : "Cut the first 10 seconds, add captions, and make it vertical for TikTok";
+  const seg = $(".chat-mode");
+  seg.style.setProperty("--i", plan ? 1 : 0);
+}
+
+function syncSend() {
+  $("#chat-send").disabled = chatBusy || !$("#chat-msg").value.trim();
+}
+
+function agentLabel() {
+  const v = $("#provider").value;
+  if (!v.startsWith("cli:")) return null;
+  const name = $("#provider").selectedOptions[0]?.textContent || v.slice(4);
+  return name + (modelValue("video") ? " · " + modelValue("video") : "");
+}
 
 function renderChat() {
   saveChat();
+  renderChatMode();
   const video = chat.versions[chat.current];
   $("#chat-empty").hidden = !!video;
   $("#chat-video").hidden = !video;
@@ -578,54 +736,117 @@ function renderChat() {
     b.onclick = () => { chat.current = i; renderChat(); };
     return b;
   }));
-  const log = $("#chat-log");
-  log.replaceChildren(...(chat.messages.length
-    ? chat.messages.map((m) => el("li", { className: m.role + (m.working ? " working" : "") }, m.text, ...(m.version ? [el("span", { className: "ver", textContent: "Saved as " + verName(m.version) })] : [])))
-    : [el("li", { className: "chat-empty", textContent: video ? "What should happen to this video?" : "Import a video to start." })]));
-  log.scrollTop = log.scrollHeight;
-  const agent = $("#provider").selectedOptions[0]?.textContent || "no agent";
-  $("#chat-agent").textContent = "Uses " + agent + (modelValue("video") ? " · " + modelValue("video") : "") + ", picked on Create";
+  renderPlanPane();
+
+  const logEl = $("#chat-log");
+  const plan = chatMode() === "plan";
+  const bubble = (m, i) => {
+    const li = el("li", { className: m.role + (m.working ? " working" : "") + (i >= shownMessages ? " is-new" : "") });
+    if (m.working) {
+      li.append(el("span", { className: "typing", ariaHidden: "true" }, el("i"), el("i"), el("i")),
+        el("span", { className: "working-detail", textContent: m.text }));
+    } else li.append(m.text);
+    if (m.version) li.append(el("span", { className: "ver", textContent: "Saved as " + verName(m.version) }));
+    if (m.plan) li.append(el("span", { className: "ver", textContent: "Plan ready, on the left" }));
+    if (m.action === "agent") {
+      const b = el("button", { type: "button", className: "small", textContent: "Choose an Agent" });
+      b.onclick = () => { show("create"); $("#provider").focus(); };
+      li.append(b);
+    }
+    return li;
+  };
+  logEl.replaceChildren(...(chat.messages.length
+    ? chat.messages.map(bubble)
+    : [el("li", { className: "chat-empty", textContent: plan
+        ? "Tell the agent what you want to make. The plan builds on the left."
+        : video ? "What should happen to this video?" : "Open a video to start." })]));
+  shownMessages = chat.messages.length;
+  logEl.scrollTop = logEl.scrollHeight;
+  const agent = agentLabel();
+  $("#chat-agent").textContent = agent ? agent : "No agent picked";
+  $("#chat-agent").classList.toggle("is-missing", !agent);
+  syncSend();
 }
 
-function startChatWith(path) {
-  chat = newChat();
-  chat.versions = [path];
+// Problems show up in the conversation itself, where the creator is looking.
+function chatNote(text, action) {
+  chat.messages.push({ role: "note", text, action });
   renderChat();
 }
 
+function startChatWith(path) {
+  const keep = chat.plan;
+  chat = newChat();
+  chat.plan = keep;
+  chat.versions = [path];
+  shownMessages = 0;
+  renderChat();
+}
+
+$$("input[name=chat-mode]").forEach((r) => {
+  r.checked = r.value === store.get("chatMode", "edit");
+  r.onchange = () => { store.set("chatMode", chatMode()); renderChat(); };
+});
 $("#chat-import").onclick = async () => {
   const picked = await dialog.open({ title: "Choose a video to work on", filters: [{ name: "Video", extensions: ["mp4", "mov", "m4v", "webm", "mkv"] }] });
   if (!picked) return;
-  try { startChatWith((await invoke("add_attachment", { path: picked })).path); } catch (e) { log("Error: " + e); }
+  try { startChatWith((await invoke("add_attachment", { path: picked })).path); } catch (e) { chatNote("Could not import that video: " + e); }
 };
 $("#chat-use").onclick = () => $("#chat-pick").value && startChatWith($("#chat-pick").value);
-$("#chat-new").onclick = () => { chat = newChat(); renderChat(); };
+$("#chat-new").onclick = () => { chat = newChat(); shownMessages = 0; renderChat(); $("#chat-msg").focus(); };
+$("#chat-agent").onclick = () => { show("create"); $("#provider").focus(); };
+$("#chat-msg").addEventListener("input", syncSend);
+$("#plan-copy").onclick = async () => {
+  await navigator.clipboard.writeText(chat.plan.text);
+  $("#plan-copy").textContent = "Copied";
+  setTimeout(() => ($("#plan-copy").textContent = "Copy"), 1400);
+};
+$("#plan-use").onclick = () => {
+  $$("input[name=create-mode]").forEach((r) => (r.checked = r.value === "new"));
+  onModeChange();
+  $("#idea").value = chat.plan.text;
+  show("create");
+  $("#idea").focus();
+};
 
 $("#chat-form").onsubmit = (e) => {
   e.preventDefault();
   const message = $("#chat-msg").value.trim();
-  if (!message) return;
-  if (!chat.versions.length) return log("Import a video first.");
-  if (!$("#provider").value.startsWith("cli:")) return log("Chat needs a coding agent: pick Claude Code, OpenCode or Codex under Run with on Create.");
-  const history = chat.messages.filter((m) => !m.working).map(({ role, text }) => ({ role, text }));
-  chat.messages.push({ role: "user", text: message }, { role: "agent", text: "Working on it...", working: true });
+  if (!message || chatBusy) return;
+  const plan = chatMode() === "plan";
+  if (!chat.versions.length && !plan) return chatNote("Open a video first: pick one from the Library under the player, or import a file.");
+  if (!agentLabel()) return chatNote("Chat needs a coding agent such as Claude Code, Codex or OpenCode. Local Ollama models cannot run tools.", "agent");
+  const history = chat.messages.filter((m) => !m.working && m.role !== "note").map(({ role, text }) => ({ role, text }));
+  chat.messages.push({ role: "user", text: message }, { role: "agent", text: plan ? "Reading your request" : "Working on it", working: true });
   $("#chat-msg").value = "";
+  chatBusy = true;
   renderChat();
-  quiet(task("Working on your video", async () => {
+  if (plan) planTrack.start();
+  let ok = false;
+  quiet(task(plan ? "Researching and planning" : "Working on your video", async () => {
     try {
-      const out = await invoke("chat_send", { chatId: chat.id, video: chat.versions[chat.current], message, history, provider: providerPayload() });
+      const out = await invoke("chat_send", { chatId: chat.id, video: chat.versions[chat.current] || "", message, history, provider: providerPayload(), plan });
       const reply = { role: "agent", text: out.reply };
+      if (out.plan) {
+        chat.plan = { text: out.plan, file: out.planFile };
+        reply.plan = true;
+      }
       if (out.video) {
         chat.versions.push(out.video);
         chat.current = chat.versions.length - 1;
         reply.version = chat.current;
       }
       chat.messages.splice(-1, 1, reply);
+      ok = true;
     } catch (err) {
       chat.messages.splice(-1, 1, { role: "agent", text: "That did not work: " + err });
       throw err;
     } finally {
+      chatBusy = false;
+      if (plan) planTrack.stop(ok);
+      shownMessages = chat.messages.length - 1; // the reply animates in
       renderChat();
+      if (ok && plan) replay($("#plan-body"), "unveil");
     }
   }, message.length > 60 ? message.slice(0, 58) + "..." : message, true));
 };
@@ -749,7 +970,9 @@ $("#dl-link").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.pr
 
 // ---------- edit my footage: the creator's own recordings ----------
 let footageFiles = store.get("footage", []); // { path (inside ~/VideoStudio/attachments), name }
-const createMode = () => $("input[name=create-mode]:checked").value;
+const createMode = () => $("input[name=create-mode]:checked")?.value || "new";
+// A saved mode the app no longer has (Clips moved to its own page) falls back to New Video.
+const createModeSaved = () => { const m = store.get("createMode", "new"); return $(`input[name=create-mode][value="${m}"]`) ? m : "new"; };
 const isVideoFile = (p) => /\.(mp4|mov|m4v|webm|mkv|avi)$/i.test(p);
 
 function footageRequest() {
@@ -833,7 +1056,7 @@ $("#ft-add").onclick = async () => {
   if (picked) addFootage([].concat(picked));
 };
 $("#ft-clear").onclick = () => { footageFiles = []; renderFootage(); };
-$$("input[name=create-mode]").forEach((r) => (r.checked = r.value === store.get("createMode", "new")));
+$$("input[name=create-mode]").forEach((r) => (r.checked = r.value === createModeSaved()));
 renderFootage();
 onModeChange();
 

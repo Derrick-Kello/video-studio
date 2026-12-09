@@ -146,6 +146,7 @@ pub fn agent_brief(b: &Brief) -> String {
          (its `earshot` command is installed), foley for free CC0 sound effects from the Openverse API, real-sfx to \
          place real recordings on the exact frame; check the final mix with earshot. Skip any skill that needs a paid \
          service or an API key that is not already set up on this machine, and use a free skill instead.\n\n\
+         {reuse}\n\n\
          Installed skills:\n{skills}\n\
          When you finish, the final MP4 must exist at {out} (create folders as needed). \
          For Remotion that is `npx remotion render Generated {out}`{size}. \
@@ -158,8 +159,21 @@ pub fn agent_brief(b: &Brief) -> String {
         skills = b.skill_index,
         out = b.out_rel,
         spec = METADATA_SPEC,
+        reuse = REUSE_RULES,
     )
 }
+
+/// How agents may put real YouTube footage in a video: only Creative Commons uploads, checked by yt-dlp's
+/// license field (a title saying "no copyright" proves nothing), downloaded into public/ and credited.
+pub const REUSE_RULES: &str = "Real footage from YouTube: you may download a YouTube video and show its footage only \
+     when it is free to reuse. Find such videos with YouTube's Creative Commons filter: `yt-dlp --flat-playlist \
+     --playlist-end 10 --print \"%(id)s|%(title)s|%(duration)s\" \"https://www.youtube.com/results?search_query=WORDS+JOINED+BY+PLUS&sp=EgIwAQ%253D%253D\"`. \
+     Check every video before you use it: `yt-dlp --js-runtimes node --skip-download --print \"%(license)s|%(uploader)s|%(title)s\" URL` \
+     must print a Creative Commons license (\"Creative Commons Attribution license (reuse allowed)\"). Anything else, \
+     including NA, is copyrighted: you may study it but never show it, and a title or description saying \"no copyright\" \
+     or \"free to use\" does not count. Download allowed videos with `yt-dlp --js-runtimes node -f \"bv*[height<=1080]+ba/b\" \
+     --merge-output-format mp4 -o \"public/footage/NAME.%(ext)s\" URL` (Remotion reads them with staticFile(\"footage/NAME.mp4\")), \
+     use only the parts you need, and credit each one in the description as `Footage: TITLE by UPLOADER (URL), CC BY`.";
 
 /// One message in a chat about a video, for the brief's conversation history.
 #[derive(serde::Deserialize, Debug, Clone)]
@@ -171,10 +185,14 @@ pub struct ChatTurn {
 
 /// The brief for one chat message about a video: what the creator asked, the conversation so far,
 /// and where a changed video goes (never over the input).
-pub fn chat_brief(video: &str, out_rel: &str, message: &str, history: &[ChatTurn], skill_index: &str) -> String {
+fn chat_past(history: &[ChatTurn]) -> String {
     // shortcut: only the last 12 turns travel, so very long chats lose their opening; summarise if that bites.
     let past: Vec<String> = history.iter().rev().take(12).rev().map(|t| format!("{}: {}", if t.role == "user" { "Creator" } else { "You" }, t.text.trim())).collect();
-    let past = if past.is_empty() { "(this is the first message)".to_string() } else { past.join("\n") };
+    if past.is_empty() { "(this is the first message)".to_string() } else { past.join("\n") }
+}
+
+pub fn chat_brief(video: &str, out_rel: &str, message: &str, history: &[ChatTurn], skill_index: &str) -> String {
+    let past = chat_past(history);
     format!(
         "You are a video editor working with a creator in a chat. You are in their video studio workspace (a Remotion \
          project with ffmpeg, the pocket-tts voice and the earshot sound tools installed).\n\n\
@@ -188,8 +206,43 @@ pub fn chat_brief(video: &str, out_rel: &str, message: &str, history: &[ChatTurn
          If they only ask a question about the video, look at it (pull frames with ffmpeg, check sound with earshot), \
          answer, and do not write a video.\n\
          Finish with a short, plain reply to the creator: what you did or found, in two or three sentences.\n\n\
+         {REUSE_RULES}\n\n\
          Installed skills:\n{skill_index}\n\
          Work without asking questions; if something is unclear, choose the most likely meaning and say which."
+    )
+}
+
+/// Skills plan mode leans on: research what works, study reference videos, then package and script.
+pub const PLAN_SKILLS: &[&str] = &["search-youtube", "yt-viral", "extract-frames", "reverse-any-video", "style-sampling",
+    "yt-plan", "yt-script", "yt-package", "yt-seo", "yt-shorts", "yt-chapters", "yt-retention", "yt-audit"];
+
+/// The brief for a plan-mode chat message: research first (search, transcripts, reference downloads), make no
+/// video, and write a plan good enough to paste into Create as the idea.
+pub fn plan_brief(video: Option<&str>, plan_rel: &str, refs_rel: &str, message: &str, history: &[ChatTurn], skill_index: &str) -> String {
+    let past = chat_past(history);
+    let video = video.map(|v| format!("The creator's own video, for context: {v}\n\n")).unwrap_or_default();
+    format!(
+        "You are a YouTube strategist and video researcher planning a video with a creator in a chat. You are in \
+         their video studio workspace; yt-dlp, ffmpeg and earshot are on PATH. This is plan mode: research and \
+         plan only, do not make or render a video.\n\n\
+         {video}The conversation so far:\n{past}\n\n\
+         The creator now says: {message}\n\n\
+         Research before you plan. Use these skills where they fit: {}. Find what already works on the topic \
+         (search YouTube with yt-dlp, rank videos by how far they beat their own channel, read their transcripts). \
+         When a reference video is worth studying closely, download it with yt-dlp into {refs_rel}/ (720p or less, \
+         at most 5 videos) and pull its frames, pacing and hook. Learn from copyrighted videos and say what to do \
+         better, but plan to show only footage that passes the reuse check below.\n\n\
+         {REUSE_RULES}\n\n\
+         Write the plan in Markdown to {plan_rel}: the angle and why it can beat what exists (cite the videos you \
+         studied with links), 3 title and thumbnail pairings, the hook options with the best one marked, a scene by \
+         scene script with on-screen visuals, the style (look, pacing, music, sound), a Shorts cut, and the \
+         description with chapters. If real footage would help, list the Creative Commons videos you checked (link, \
+         license, uploader, which seconds to use and where) so the video can include them. Write it so it can be \
+         pasted into a video generator as the brief.\n\
+         Finish with a short, plain reply to the creator: the angle and the top title, in two or three sentences.\n\n\
+         Installed skills:\n{skill_index}\n\
+         Work without asking questions; if something is unclear, choose the most likely meaning and say which.",
+        PLAN_SKILLS.join(", ")
     )
 }
 
@@ -355,5 +408,20 @@ mod tests {
         assert!(agent_brief(&brief).contains("=== SERIES BIBLE ===\n\nMake this video: cats"));
         brief.resources = "Resources the user attached:\n- a.jpg";
         assert!(agent_brief(&brief).contains("Make this video: cats\n\nResources the user attached:\n- a.jpg\n\n"));
+    }
+
+    #[test]
+    fn plan_brief_names_research_skills_and_paths() {
+        let b = plan_brief(None, "chats/x/plan-1.md", "chats/x/refs", "beat the top AI animation videos", &[], "- yt-viral");
+        assert!(b.contains("chats/x/plan-1.md") && b.contains("chats/x/refs/") && b.contains("search-youtube") && b.contains("do not make or render"));
+        assert!(!b.contains("creator's own video"));
+        assert!(plan_brief(Some("/v.mp4"), "p", "r", "m", &[], "").contains("/v.mp4"));
+    }
+
+    #[test]
+    fn every_agent_brief_carries_the_reuse_check() {
+        assert!(REUSE_RULES.contains("%(license)s") && REUSE_RULES.contains("sp=EgIwAQ%253D%253D") && REUSE_RULES.contains("CC BY"));
+        assert!(plan_brief(None, "p", "r", "m", &[], "").contains(REUSE_RULES));
+        assert!(chat_brief("/v.mp4", "o.mp4", "m", &[], "").contains(REUSE_RULES));
     }
 }

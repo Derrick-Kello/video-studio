@@ -200,6 +200,10 @@ async fn run_agent(app: &AppHandle, id: &str, model: Option<&str>, account: Opti
         Err(e) => return (Err(e), false),
     };
     // The studio's own tools (earshot) come first on PATH so skills that call them work.
+    // Agents may pull Creative Commons footage and research videos, so yt-dlp must be on their PATH.
+    if let Err(e) = blocking(workspace::ensure_ytdlp).await {
+        proc::log(app, format!("yt-dlp is not ready, so the agent cannot download videos: {e}"));
+    }
     let path = workspace::agent_path();
     let mut envs: Vec<(&str, &str)> = vec![("PATH", path.as_str())];
     envs.extend(account.as_deref().map(|d| ("CLAUDE_CONFIG_DIR", d)));
@@ -775,18 +779,23 @@ fn chat_dir(id: &str) -> Result<std::path::PathBuf, String> {
 /// One chat message about a video: the picked agent does what the creator asks and replies. A changed video is
 /// saved as the next version (renders/chat-<id>-v<N>.mp4); the input is never overwritten.
 #[tauri::command]
-async fn chat_send(app: AppHandle, chat_id: String, video: String, message: String, history: Vec<providers::ChatTurn>, provider: Provider) -> Result<Value, String> {
+async fn chat_send(app: AppHandle, chat_id: String, video: String, message: String, history: Vec<providers::ChatTurn>, provider: Provider, plan: Option<bool>) -> Result<Value, String> {
     let Provider::Cli { id, model, account } = provider else {
         return Err("chat edits need a coding agent (Claude Code, OpenCode, Codex...); local Ollama models cannot run tools".into());
     };
     if message.trim().is_empty() {
         return Err("type what you want done".into());
     }
-    if !std::path::Path::new(&video).is_file() {
+    let plan = plan.unwrap_or(false);
+    // Plan mode can start from a topic alone; edit mode needs the video.
+    if !(plan && video.is_empty()) && !std::path::Path::new(&video).is_file() {
         return Err(format!("{video} is missing; import the video again"));
     }
     let dir = chat_dir(&chat_id)?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    if plan {
+        return chat_plan(app, &chat_id, &dir, (!video.is_empty()).then_some(video.as_str()), message.trim(), &history, (id, model, account)).await;
+    }
     let renders = workspace::renders_dir();
     let prefix = format!("chat-{chat_id}-v");
     let next = std::fs::read_dir(&renders).into_iter().flatten().flatten()
@@ -810,6 +819,37 @@ async fn chat_send(app: AppHandle, chat_id: String, video: String, message: Stri
         (_, reply) => Ok(json!({
             "reply": reply.unwrap_or_else(|| if out.exists() { "Done.".into() } else { "I could not finish that; see the activity log.".into() }),
             "video": out.exists().then(|| out.to_string_lossy().into_owned()),
+        })),
+    }
+}
+
+/// Plan mode: the agent researches (YouTube search, transcripts, reference downloads) and writes a plan to
+/// chats/<id>/plan-<N>.md instead of making a video. The plan comes back so Create can use it as the idea.
+async fn chat_plan(app: AppHandle, chat_id: &str, dir: &std::path::Path, video: Option<&str>, message: &str, history: &[providers::ChatTurn], (id, model, account): (String, Option<String>, Option<String>)) -> Result<Value, String> {
+    // Copies updated from an older version lack the planning skills until Setup's Update All; fetch them now.
+    if !workspace::root().join(".claude/skills/yt-viral").exists() {
+        if let Err(e) = workspace::install_skills(&app).await {
+            proc::log(&app, format!("could not install the planning skills: {e}"));
+        }
+    }
+    let n = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("plan-")).count() + 1;
+    let plan_rel = format!("chats/{chat_id}/plan-{n}.md");
+    let brief = providers::plan_brief(video, &plan_rel, &format!("chats/{chat_id}/refs"), message, history, &workspace::skill_index());
+    let activity = dir.join("activity.log");
+    let before = std::fs::metadata(&activity).map(|m| m.len()).unwrap_or(0) as usize;
+    let (result, limited) = run_agent(&app, &id, model.as_deref(), account, &brief, Some(activity.clone())).await;
+    if limited {
+        return Err(format!("{id} hit its usage limit. Pick another model or Claude account on Create and send the message again."));
+    }
+    let plan = std::fs::read_to_string(workspace::root().join(&plan_rel)).ok();
+    let log = std::fs::read_to_string(&activity).unwrap_or_default();
+    let reply = log.get(before..).unwrap_or("").lines().filter_map(|l| l.strip_prefix("agent: ")).last().map(str::to_string);
+    match (result, reply) {
+        (Err(e), None) if plan.is_none() => Err(e),
+        (_, reply) => Ok(json!({
+            "reply": reply.unwrap_or_else(|| if plan.is_some() { "The plan is ready.".into() } else { "I could not finish the plan; see the activity log.".into() }),
+            "plan": plan,
+            "planFile": plan_rel,
         })),
     }
 }

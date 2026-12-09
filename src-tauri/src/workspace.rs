@@ -64,6 +64,10 @@ pub const SKILL_SOURCES: &[(&str, &[&str])] = &[
     ("Leonxlnx/earshot", &["skills/earshot", "skills/real-sound"]),
     ("ekcheungAI/foley-skill", &["foley"]),
     ("Clipwing/skills", &["skills/real-sfx"]),
+    // Planning and research (Chat's plan mode): eleven YouTube channel skills, YouTube search and transcripts
+    // through yt-dlp, and shot frames for studying reference videos. All MIT, no keys.
+    ("jakeschincariol/youtube-agent-skill", &["skills/*"]),
+    ("gupsammy/claudest", &["plugins/claude-research/skills/search-youtube", "plugins/claude-content/skills/extract-frames"]),
 ];
 
 /// Where earshot's command-line tool lives; agent runs get its bin folder on PATH.
